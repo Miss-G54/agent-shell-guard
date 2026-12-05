@@ -1,0 +1,139 @@
+"""Command-line interface for agent-shell-guard."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+
+from agent_shell_guard import __version__
+from agent_shell_guard.engine import evaluate_command, evaluate_hook_payload, load_policy
+from agent_shell_guard.models import GuardPolicy
+from agent_shell_guard.rules import BUILTIN_RULES
+
+
+def _load_effective_policy(policy_path: str | None, strict: bool) -> GuardPolicy:
+    base = load_policy(policy_path) if policy_path else GuardPolicy()
+    if strict and not base.fail_on_warn:
+        return GuardPolicy(
+            disabled_rules=base.disabled_rules,
+            warn_only_rules=base.warn_only_rules,
+            protected_containers=base.protected_containers,
+            protected_prefixes=base.protected_prefixes,
+            extra_deny_patterns=base.extra_deny_patterns,
+            fail_on_warn=True,
+        )
+    return base
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="agent-shell-guard",
+        description="Zero-dependency deterministic shell guard & PreToolUse hook for AI coding agents.",
+    )
+    parser.add_argument("-V", "--version", action="version", version=f"agent-shell-guard {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_check = sub.add_parser("check", help="Evaluate a single shell command string.")
+    p_check.add_argument("cmd", help="Shell command string to inspect (use '-' to read from stdin).")
+    p_check.add_argument("--policy", help="Path to custom JSON policy file.")
+    p_check.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_check.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON result.")
+    p_check.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report.")
+
+    p_hook = sub.add_parser("hook", help="Run as a PreToolUse JSON stdin/stdout hook.")
+    p_hook.add_argument("--policy", help="Path to custom JSON policy file.")
+    p_hook.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_hook.add_argument(
+        "--format",
+        choices=("generic", "claude"),
+        default="generic",
+        help="Hook output schema ('generic' -> decision/reason, 'claude' -> hookSpecificOutput).",
+    )
+
+    p_audit = sub.add_parser("audit", help="Audit a shell script or command log line-by-line.")
+    p_audit.add_argument("file", help="Path to script/log file (use '-' for stdin).")
+    p_audit.add_argument("--policy", help="Path to custom JSON policy file.")
+    p_audit.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_audit.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
+
+    p_rules = sub.add_parser("rules", help="List built-in guard rules.")
+    p_rules.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON rule catalog.")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "rules":
+        if args.as_json:
+            payload = [
+                {
+                    "rule_id": r.rule_id,
+                    "title": r.title,
+                    "severity": r.severity.value,
+                    "category": r.category,
+                    "description": r.description,
+                }
+                for r in BUILTIN_RULES
+            ]
+            print(json.dumps(payload, indent=2))
+        else:
+            for r in BUILTIN_RULES:
+                print(f"{r.rule_id:15s} [{r.severity.value.upper():8s}] {r.title} — {r.description}")
+        return 0
+
+    try:
+        policy = _load_effective_policy(args.policy, args.strict)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        sys.stderr.write(f"agent-shell-guard: policy error: {exc}\n")
+        return 2
+
+    if args.command == "check":
+        cmd = sys.stdin.read() if args.cmd == "-" else args.cmd
+        res = evaluate_command(cmd, policy=policy)
+        if args.sarif:
+            print(json.dumps(res.to_sarif(__version__), indent=2))
+        elif args.as_json:
+            print(json.dumps(res.to_dict(), indent=2))
+        else:
+            print(f"[{res.decision.value.upper()}] {res.summary_reason()}")
+        return 1 if res.blocked else 0
+
+    if args.command == "hook":
+        raw = sys.stdin.read().strip()
+        try:
+            payload = json.loads(raw) if raw else {}
+            if not isinstance(payload, dict):
+                payload = {}
+        except json.JSONDecodeError:
+            payload = {}
+        out, _ = evaluate_hook_payload(payload, policy=policy, hook_format=args.format)
+        print(json.dumps(out))
+        return 0
+
+    if args.command == "audit":
+        text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
+        flagged: list[dict[str, object]] = []
+        blocked_any = False
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            res = evaluate_command(stripped, policy=policy)
+            if res.findings:
+                if res.blocked:
+                    blocked_any = True
+                flagged.append({"line": lineno, **res.to_dict()})
+        if args.as_json:
+            print(json.dumps({"file": args.file, "flagged": flagged, "blocked": blocked_any}, indent=2))
+        else:
+            if not flagged:
+                print(f"[PASS] {args.file}: no flagged commands")
+            for item in flagged:
+                print(f"line {item['line']}: [{str(item['decision']).upper()}] {item['reason']}")
+        return 1 if blocked_any else 0
+
+    return 2

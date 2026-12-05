@@ -1,0 +1,214 @@
+"""Deterministic shell command segmenter, wrapper stripper, and subshell extractor."""
+from __future__ import annotations
+
+import os
+import re
+import shlex
+from dataclasses import dataclass
+
+_SHELL_SEP_RE = re.compile(r"\s*(?:&&|\|\||[;\n|])\s*")
+_WRAPPER_BINS = frozenset({"sudo", "env", "command", "nohup", "nice", "ionice", "time", "exec"})
+_WRAPPER_VAL_OPTS = frozenset({"-u", "--user", "-g", "--group", "-C", "-n", "-t", "-k", "-s"})
+_CONTROL_PREFIXES = frozenset({"do", "then", "else", "elif", "!", "{"})
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+
+
+@dataclass(frozen=True)
+class ParsedSegment:
+    raw: str
+    tokens: tuple[str, ...]
+    executable: str
+    args: tuple[str, ...]
+    is_subshell: bool = False
+
+
+def extract_subshells(command: str, max_depth: int = 4) -> list[str]:
+    """Extract nested `$(...)` and backtick subshell payloads without executing anything."""
+    found: list[str] = []
+    if not command or max_depth <= 0:
+        return found
+
+    # Extract $(...) with balanced parenthesis tracking while respecting single quotes.
+    in_single = False
+    in_double = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            i += 1
+            continue
+        if not in_single and ch == "$" and i + 1 < n and command[i + 1] == "(":
+            depth = 1
+            start = i + 2
+            j = start
+            sub_s = False
+            sub_d = False
+            while j < n and depth > 0:
+                c = command[j]
+                if c == "\\" and not sub_s and j + 1 < n:
+                    j += 2
+                    continue
+                if c == "'" and not sub_d:
+                    sub_s = not sub_s
+                elif c == '"' and not sub_s:
+                    sub_d = not sub_d
+                elif not sub_s and not sub_d:
+                    if c == "(":
+                        depth += 1
+                    elif c == ")":
+                        depth -= 1
+                j += 1
+            if depth == 0:
+                inner = command[start : j - 1].strip()
+                if inner:
+                    found.append(inner)
+                    found.extend(extract_subshells(inner, max_depth - 1))
+                i = j
+                continue
+        if not in_single and ch == "`":
+            j = i + 1
+            while j < n:
+                if command[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if command[j] == "`":
+                    break
+                j += 1
+            if j < n:
+                inner = command[i + 1 : j].strip()
+                if inner:
+                    found.append(inner)
+                i = j + 1
+                continue
+        i += 1
+    return found
+
+
+def split_pipeline_segments(command: str) -> list[str]:
+    """Split a shell command on unquoted control/pipeline separators (`&&`, `||`, `;`, `|`, `\\n`)."""
+    if not command:
+        return []
+    segments: list[str] = []
+    buf: list[str] = []
+    in_single = False
+    in_double = False
+    paren_depth = 0
+    i = 0
+    n = len(command)
+
+    while i < n:
+        ch = command[i]
+        if ch == "\\" and not in_single and i + 1 < n:
+            buf.append(ch)
+            buf.append(command[i + 1])
+            i += 2
+            continue
+        if ch == "'" and not in_double:
+            in_single = not in_single
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_single and not in_double:
+            if ch == "(":
+                paren_depth += 1
+            elif ch == ")" and paren_depth > 0:
+                paren_depth -= 1
+            elif paren_depth == 0:
+                two = command[i : i + 2]
+                if two in ("&&", "||"):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append(seg)
+                    buf = []
+                    i += 2
+                    continue
+                if ch in (";", "|", "\n"):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append(seg)
+                    buf = []
+                    i += 1
+                    continue
+        buf.append(ch)
+        i += 1
+
+    tail = "".join(buf).strip()
+    if tail:
+        segments.append(tail)
+    return segments
+
+
+def _safe_shlex_split(segment: str) -> list[str]:
+    try:
+        return shlex.split(segment, comments=False, posix=True)
+    except ValueError:
+        return segment.split()
+
+
+def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
+    """Strip leading shell keywords, env assignments, and wrapper binaries (`sudo`, `env`, `timeout`)."""
+    idx = 0
+    n = len(tokens)
+    while idx < n:
+        tok = tokens[idx]
+        if tok in _CONTROL_PREFIXES or _ASSIGN_RE.match(tok):
+            idx += 1
+            continue
+        base = os.path.basename(tok)
+        if base in _WRAPPER_BINS:
+            next_idx = idx + 1
+            while next_idx < n and (
+                tokens[next_idx].startswith("-") or (base == "env" and _ASSIGN_RE.match(tokens[next_idx]))
+            ):
+                opt = tokens[next_idx]
+                next_idx += 2 if opt in _WRAPPER_VAL_OPTS else 1
+            if next_idx >= n:
+                return base, tuple(tokens[idx + 1 :])
+            idx = next_idx
+            continue
+        if base == "timeout":
+            idx += 1
+            while idx < n and tokens[idx].startswith("-"):
+                opt = tokens[idx]
+                idx += 2 if opt in _WRAPPER_VAL_OPTS else 1
+            if idx < n:
+                idx += 1  # skip duration argument
+            continue
+        break
+    if idx >= n:
+        return "", ()
+    return os.path.basename(tokens[idx]), tuple(tokens[idx + 1 :])
+
+
+def parse_command(command: str) -> list[ParsedSegment]:
+    """Parse a shell string into top-level segments plus extracted subshell segments."""
+    parsed: list[ParsedSegment] = []
+    for raw in split_pipeline_segments(command):
+        toks = _safe_shlex_split(raw)
+        exe, args = strip_wrappers(toks)
+        parsed.append(
+            ParsedSegment(raw=raw, tokens=tuple(toks), executable=exe, args=args, is_subshell=False)
+        )
+
+    for sub in extract_subshells(command):
+        for raw in split_pipeline_segments(sub):
+            toks = _safe_shlex_split(raw)
+            exe, args = strip_wrappers(toks)
+            parsed.append(
+                ParsedSegment(raw=raw, tokens=tuple(toks), executable=exe, args=args, is_subshell=True)
+            )
+    return parsed
