@@ -5,7 +5,7 @@ from agent_shell_guard.engine import evaluate_command, evaluate_hook_payload, lo
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.shim import render_shim, write_shim
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 __all__ = [
     "Decision",
     "Finding",

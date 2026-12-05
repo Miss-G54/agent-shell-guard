@@ -20,6 +20,7 @@ class ParsedSegment:
     executable: str
     args: tuple[str, ...]
     is_subshell: bool = False
+    prev_sep: str = ""
 
 
 def extract_subshells(command: str, max_depth: int = 4) -> list[str]:
@@ -93,12 +94,13 @@ def extract_subshells(command: str, max_depth: int = 4) -> list[str]:
     return found
 
 
-def split_pipeline_segments(command: str) -> list[str]:
-    """Split a shell command on unquoted control/pipeline separators (`&&`, `||`, `;`, `|`, `\\n`)."""
+def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
+    """Split a shell command on unquoted control/pipeline separators, preserving each preceding separator."""
     if not command:
         return []
-    segments: list[str] = []
+    segments: list[tuple[str, str]] = []
     buf: list[str] = []
+    pending_sep = ""
     in_single = False
     in_double = False
     paren_depth = 0
@@ -132,15 +134,17 @@ def split_pipeline_segments(command: str) -> list[str]:
                 if two in ("&&", "||"):
                     seg = "".join(buf).strip()
                     if seg:
-                        segments.append(seg)
+                        segments.append((pending_sep, seg))
                     buf = []
+                    pending_sep = two
                     i += 2
                     continue
                 if ch in (";", "|", "\n"):
                     seg = "".join(buf).strip()
                     if seg:
-                        segments.append(seg)
+                        segments.append((pending_sep, seg))
                     buf = []
+                    pending_sep = ch
                     i += 1
                     continue
         buf.append(ch)
@@ -148,8 +152,13 @@ def split_pipeline_segments(command: str) -> list[str]:
 
     tail = "".join(buf).strip()
     if tail:
-        segments.append(tail)
+        segments.append((pending_sep, tail))
     return segments
+
+
+def split_pipeline_segments(command: str) -> list[str]:
+    """Split a shell command on unquoted control/pipeline separators (`&&`, `||`, `;`, `|`, `\\n`)."""
+    return [seg for _, seg in split_pipeline_with_seps(command)]
 
 
 def _safe_shlex_split(segment: str) -> list[str]:
@@ -203,6 +212,10 @@ def _extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
     i = 0
     while i < len(args):
         tok = args[i]
+        if tok == "<<<":
+            return args[i + 1] if i + 1 < len(args) else None
+        if tok.startswith("<<<") and len(tok) > 3:
+            return tok[3:]
         if tok == "--":
             break
         if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
@@ -210,22 +223,31 @@ def _extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
                 return args[i + 1]
             return None
         if not tok.startswith("-"):
-            break
+            # Keep scanning for a trailing here-string (`sh script <<< ...` or `bash <<< ...`)
+            i += 1
+            continue
         i += 1
     return None
 
 
 def parse_command(command: str, max_depth: int = 4) -> list[ParsedSegment]:
-    """Parse a shell string into top-level segments plus subshell and `sh -c` nested segments."""
+    """Parse a shell string into top-level segments plus subshell and `sh -c`/`<<<` nested segments."""
     parsed: list[ParsedSegment] = []
     if not command or max_depth <= 0:
         return parsed
 
-    for raw in split_pipeline_segments(command):
+    for sep, raw in split_pipeline_with_seps(command):
         toks = _safe_shlex_split(raw)
         exe, args = strip_wrappers(toks)
         parsed.append(
-            ParsedSegment(raw=raw, tokens=tuple(toks), executable=exe, args=args, is_subshell=False)
+            ParsedSegment(
+                raw=raw,
+                tokens=tuple(toks),
+                executable=exe,
+                args=args,
+                is_subshell=False,
+                prev_sep=sep,
+            )
         )
         nested = _extract_shell_c_payload(exe, args)
         if nested:
@@ -237,15 +259,23 @@ def parse_command(command: str, max_depth: int = 4) -> list[ParsedSegment]:
                         executable=inner.executable,
                         args=inner.args,
                         is_subshell=True,
+                        prev_sep=inner.prev_sep,
                     )
                 )
 
     for sub in extract_subshells(command, max_depth=max_depth):
-        for raw in split_pipeline_segments(sub):
+        for sep, raw in split_pipeline_with_seps(sub):
             toks = _safe_shlex_split(raw)
             exe, args = strip_wrappers(toks)
             parsed.append(
-                ParsedSegment(raw=raw, tokens=tuple(toks), executable=exe, args=args, is_subshell=True)
+                ParsedSegment(
+                    raw=raw,
+                    tokens=tuple(toks),
+                    executable=exe,
+                    args=args,
+                    is_subshell=True,
+                    prev_sep=sep,
+                )
             )
             nested = _extract_shell_c_payload(exe, args)
             if nested:
@@ -257,6 +287,7 @@ def parse_command(command: str, max_depth: int = 4) -> list[ParsedSegment]:
                             executable=inner.executable,
                             args=inner.args,
                             is_subshell=True,
+                            prev_sep=inner.prev_sep,
                         )
                     )
     return parsed
