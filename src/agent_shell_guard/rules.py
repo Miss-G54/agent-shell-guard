@@ -335,6 +335,7 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
 def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -> list[Finding]:
     findings: list[Finding] = []
     top = [s for s in segments if not s.is_subshell]
+    sub_has_net_client = any(s.is_subshell and s.executable in _NET_CLIENTS for s in segments)
 
     # Check direct pipe relations on top-level segments split by `|`
     if "|" in command:
@@ -351,6 +352,21 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                         "Download the script, verify its SHA-256 checksum, inspect it, then execute.",
                     )
                 )
+            if (
+                cur.executable == "base64"
+                and any(t in ("-d", "--decode", "-D") for t in cur.args)
+                and nxt.executable in _SHELL_INTERPRETERS
+            ):
+                findings.append(
+                    Finding(
+                        "ASG-NET-001",
+                        Severity.CRITICAL,
+                        "network",
+                        f"Piping decoded base64 into `{nxt.executable}` executes obfuscated payloads.",
+                        f"{cur.raw} | {nxt.raw}",
+                        "Decode to a file and inspect plain text before executing.",
+                    )
+                )
             if cur.executable in ("env", "printenv") and nxt.executable in _NET_SINKS:
                 findings.append(
                     Finding(
@@ -360,6 +376,20 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                         f"Piping `{cur.executable}` to `{nxt.executable}` risks leaking environment secrets.",
                         f"{cur.raw} | {nxt.raw}",
                         "Never stream raw environment variables to external network commands.",
+                    )
+                )
+
+    if sub_has_net_client:
+        for seg in top:
+            if seg.executable in _SHELL_INTERPRETERS or seg.executable == "eval":
+                findings.append(
+                    Finding(
+                        "ASG-NET-001",
+                        Severity.CRITICAL,
+                        "network",
+                        f"Executing remote output via `{seg.executable}` subshell/process substitution.",
+                        seg.raw,
+                        "Download, verify checksum, and inspect before executing.",
                     )
                 )
 

@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-shell-guard"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency deterministic shell command guard & PreToolUse hook for AI coding agents."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.10"
 authors = [{name = "Gema (Miss-G54)", email = "gemas54@keemail.me"}]
 keywords = ["ai-agents", "security", "shell", "pretooluse", "hooks", "docker", "guardrails", "cli"]
@@ -15,7 +15,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",

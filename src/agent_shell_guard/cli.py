@@ -11,6 +11,7 @@ from agent_shell_guard import __version__
 from agent_shell_guard.engine import evaluate_command, evaluate_hook_payload, load_policy
 from agent_shell_guard.models import GuardPolicy
 from agent_shell_guard.rules import BUILTIN_RULES
+from agent_shell_guard.shim import render_shim, write_shim
 
 
 def _load_effective_policy(policy_path: str | None, strict: bool) -> GuardPolicy:
@@ -60,6 +61,13 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_rules = sub.add_parser("rules", help="List built-in guard rules.")
     p_rules.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON rule catalog.")
+
+    p_shim = sub.add_parser("shim", help="Generate an executable PATH wrapper shim for a binary.")
+    p_shim.add_argument("binary", help="Binary name to wrap (e.g. 'docker', 'git', 'rm').")
+    p_shim.add_argument("--real-bin", help="Absolute path to the real underlying executable.")
+    p_shim.add_argument("--policy", help="Optional path to JSON policy file enforced by the shim.")
+    p_shim.add_argument("--out", help="Output file path (writes executable 0755 file; omit for stdout).")
+    p_shim.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY inside the shim.")
     return parser
 
 
@@ -83,6 +91,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             for r in BUILTIN_RULES:
                 print(f"{r.rule_id:15s} [{r.severity.value.upper():8s}] {r.title} — {r.description}")
+        return 0
+
+    if args.command == "shim":
+        if args.out:
+            dest = write_shim(
+                args.binary,
+                output_path=args.out,
+                real_bin=args.real_bin,
+                policy_path=args.policy,
+                strict=args.strict,
+            )
+            print(f"Wrote executable shim: {dest}")
+        else:
+            print(
+                render_shim(
+                    args.binary,
+                    real_bin=args.real_bin,
+                    policy_path=args.policy,
+                    strict=args.strict,
+                ),
+                end="",
+            )
         return 0
 
     try:

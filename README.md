@@ -11,8 +11,8 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 ## Why?
 
 - **Zero runtime dependencies** — pure Python standard library (`>=3.10`), sub-10ms startup.
-- **Shell-aware, not naive regex** — respects quotes, splits `&&`/`||`/`;`/`|`, extracts nested `$(...)` and backticks, and distinguishes outer `docker exec -it` flags from inner command flags like `docker exec app ls -t`.
-- **Drop-in `PreToolUse` hook** — native JSON stdin/stdout support for Claude Code (`--format claude`) and generic agent hook runners (`--format generic`).
+- **Shell-aware, not naive regex** — respects quotes, splits `&&`/`||`/`;`/`|`, extracts nested `$(...)`, backticks, `<(...)` process substitutions, recursively unwraps `sh -c`/`bash -c`/`zsh -c` payloads, and distinguishes outer `docker exec -it` flags from inner command flags like `docker exec app ls -t`.
+- **Two-layer protection (`PreToolUse` + `PATH` shim)** — native JSON stdin/stdout hook for Claude Code (`--format claude`) and generic runners (`--format generic`), plus `agent-shell-guard shim` to generate executable `PATH` wrappers (`exit 126`) for `docker`, `git`, or `rm`.
 - **Customizable JSON policy** — protect named infrastructure containers/prefixes, downgrade rules to warn-only, disable specific rules, or add custom deny patterns.
 - **CI & script auditing** — audit shell scripts or agent logs line-by-line and export **JSON** or **SARIF 2.1.0**.
 
@@ -46,6 +46,9 @@ echo '{"tool_name":"Bash","tool_input":{"command":"git reset --hard"}}' \
 
 # Audit a script or command log
 agent-shell-guard audit deploy.sh --json
+
+# Generate an executable PATH shim (two-layer defense for nested scripts)
+agent-shell-guard shim docker --real-bin /usr/bin/docker --policy policy.json --out ~/.local/bin/docker
 ```
 
 ## Custom Policy Example (`policy.json`)

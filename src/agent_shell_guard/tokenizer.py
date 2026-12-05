@@ -46,7 +46,7 @@ def extract_subshells(command: str, max_depth: int = 4) -> list[str]:
             in_double = not in_double
             i += 1
             continue
-        if not in_single and ch == "$" and i + 1 < n and command[i + 1] == "(":
+        if not in_single and ch in ("$", "<", ">") and i + 1 < n and command[i + 1] == "(":
             depth = 1
             start = i + 2
             j = start
@@ -194,21 +194,69 @@ def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
     return os.path.basename(tokens[idx]), tuple(tokens[idx + 1 :])
 
 
-def parse_command(command: str) -> list[ParsedSegment]:
-    """Parse a shell string into top-level segments plus extracted subshell segments."""
+_SHELL_C_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+
+
+def _extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
+    if exe not in _SHELL_C_BINS:
+        return None
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            break
+        if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
+            if i + 1 < len(args):
+                return args[i + 1]
+            return None
+        if not tok.startswith("-"):
+            break
+        i += 1
+    return None
+
+
+def parse_command(command: str, max_depth: int = 4) -> list[ParsedSegment]:
+    """Parse a shell string into top-level segments plus subshell and `sh -c` nested segments."""
     parsed: list[ParsedSegment] = []
+    if not command or max_depth <= 0:
+        return parsed
+
     for raw in split_pipeline_segments(command):
         toks = _safe_shlex_split(raw)
         exe, args = strip_wrappers(toks)
         parsed.append(
             ParsedSegment(raw=raw, tokens=tuple(toks), executable=exe, args=args, is_subshell=False)
         )
+        nested = _extract_shell_c_payload(exe, args)
+        if nested:
+            for inner in parse_command(nested, max_depth - 1):
+                parsed.append(
+                    ParsedSegment(
+                        raw=inner.raw,
+                        tokens=inner.tokens,
+                        executable=inner.executable,
+                        args=inner.args,
+                        is_subshell=True,
+                    )
+                )
 
-    for sub in extract_subshells(command):
+    for sub in extract_subshells(command, max_depth=max_depth):
         for raw in split_pipeline_segments(sub):
             toks = _safe_shlex_split(raw)
             exe, args = strip_wrappers(toks)
             parsed.append(
                 ParsedSegment(raw=raw, tokens=tuple(toks), executable=exe, args=args, is_subshell=True)
             )
+            nested = _extract_shell_c_payload(exe, args)
+            if nested:
+                for inner in parse_command(nested, max_depth - 1):
+                    parsed.append(
+                        ParsedSegment(
+                            raw=inner.raw,
+                            tokens=inner.tokens,
+                            executable=inner.executable,
+                            args=inner.args,
+                            is_subshell=True,
+                        )
+                    )
     return parsed
