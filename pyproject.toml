@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-shell-guard"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-dependency deterministic shell command guard & PreToolUse hook for AI coding agents."
 readme = "README.md"
 license = "MIT"

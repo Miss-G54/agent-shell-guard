@@ -56,6 +56,9 @@ class GuardPolicy:
     protected_prefixes: tuple[str, ...] = ()
     extra_deny_patterns: tuple[tuple[str, str, str], ...] = ()
     fail_on_warn: bool = False
+    inspect_scripts: bool = True
+    inspect_writes: bool = True
+    protected_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

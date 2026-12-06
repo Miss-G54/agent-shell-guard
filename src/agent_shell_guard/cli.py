@@ -14,16 +14,23 @@ from agent_shell_guard.rules import BUILTIN_RULES
 from agent_shell_guard.shim import render_shim, write_shim
 
 
-def _load_effective_policy(policy_path: str | None, strict: bool) -> GuardPolicy:
+def _load_effective_policy(
+    policy_path: str | None, strict: bool, *, no_inspect_scripts: bool = False
+) -> GuardPolicy:
     base = load_policy(policy_path) if policy_path else GuardPolicy()
-    if strict and not base.fail_on_warn:
+    fail_warn = True if strict else base.fail_on_warn
+    inspect_scripts = False if no_inspect_scripts else base.inspect_scripts
+    if fail_warn != base.fail_on_warn or inspect_scripts != base.inspect_scripts:
         return GuardPolicy(
             disabled_rules=base.disabled_rules,
             warn_only_rules=base.warn_only_rules,
             protected_containers=base.protected_containers,
             protected_prefixes=base.protected_prefixes,
             extra_deny_patterns=base.extra_deny_patterns,
-            fail_on_warn=True,
+            fail_on_warn=fail_warn,
+            inspect_scripts=inspect_scripts,
+            inspect_writes=base.inspect_writes,
+            protected_paths=base.protected_paths,
         )
     return base
 
@@ -40,6 +47,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("cmd", help="Shell command string to inspect (use '-' to read from stdin).")
     p_check.add_argument("--policy", help="Path to custom JSON policy file.")
     p_check.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_check.add_argument(
+        "--no-inspect-scripts",
+        action="store_true",
+        help="Disable write-then-execute inspection of referenced local shell scripts.",
+    )
     p_check.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON result.")
     p_check.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report.")
 
@@ -47,10 +59,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("--policy", help="Path to custom JSON policy file.")
     p_hook.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
     p_hook.add_argument(
+        "--no-inspect-scripts",
+        action="store_true",
+        help="Disable disk inspection of referenced shell scripts.",
+    )
+    p_hook.add_argument(
         "--format",
-        choices=("generic", "claude"),
+        choices=("generic", "claude", "gemini", "cursor", "codex"),
         default="generic",
-        help="Hook output schema ('generic' -> decision/reason, 'claude' -> hookSpecificOutput).",
+        help="Hook output schema ('generic', 'claude', 'gemini', 'cursor', 'codex').",
     )
 
     p_audit = sub.add_parser("audit", help="Audit a shell script or command log line-by-line.")
@@ -116,7 +133,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     try:
-        policy = _load_effective_policy(args.policy, args.strict)
+        policy = _load_effective_policy(
+            args.policy,
+            args.strict,
+            no_inspect_scripts=bool(getattr(args, "no_inspect_scripts", False)),
+        )
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         sys.stderr.write(f"agent-shell-guard: policy error: {exc}\n")
         return 2

@@ -29,6 +29,16 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         "Blocks `docker rm/stop/kill/pause` targeting containers protected by policy.",
     ),
     RuleSpec(
+        "ASG-DOCKER-004",
+        "Container escape or privileged host mount",
+        Severity.CRITICAL,
+        "docker",
+        (
+            "Blocks `docker/podman run` with `--privileged`, `--pid=host`, dangerous `--cap-add`, "
+            "host root bind mounts, or daemon socket mounts (`docker.sock`)."
+        ),
+    ),
+    RuleSpec(
         "ASG-FS-001",
         "Catastrophic filesystem deletion or root permission wipe",
         Severity.CRITICAL,
@@ -82,6 +92,17 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         Severity.WARN,
         "tty",
         "Flags interactive tools (`vim`, `nano`, `less`, `top`, `htop`, `watch`) in headless shells.",
+    ),
+    RuleSpec(
+        "ASG-GUARD-001",
+        "Agent hook or guardrail config tampering",
+        Severity.CRITICAL,
+        "guard",
+        (
+            "Blocks modifying, truncating, or deleting agent hook configs "
+            "(`.claude/settings*.json`, `.gemini/settings*.json`, "
+            "`.agents/hooks.json`, `.cursor/hooks.json`)."
+        ),
     ),
 )
 

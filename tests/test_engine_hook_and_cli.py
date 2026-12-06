@@ -89,7 +89,7 @@ def test_hook_payload_extraction_and_formats() -> None:
 def test_cli_check_rules_hook_audit_and_sarif(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["rules", "--json"]) == 0
     catalog = json.loads(capsys.readouterr().out)
-    assert len(catalog) == 10
+    assert len(catalog) == 12
     assert main(["rules"]) == 0
     assert "ASG-DOCKER-001" in capsys.readouterr().out
 

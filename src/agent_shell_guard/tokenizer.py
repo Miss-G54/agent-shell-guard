@@ -6,11 +6,42 @@ import re
 import shlex
 from dataclasses import dataclass
 
-_SHELL_SEP_RE = re.compile(r"\s*(?:&&|\|\||[;\n|])\s*")
-_WRAPPER_BINS = frozenset({"sudo", "env", "command", "nohup", "nice", "ionice", "time", "exec"})
-_WRAPPER_VAL_OPTS = frozenset({"-u", "--user", "-g", "--group", "-C", "-n", "-t", "-k", "-s"})
-_CONTROL_PREFIXES = frozenset({"do", "then", "else", "elif", "!", "{"})
+from agent_shell_guard.deobfuscate import (
+    decode_ansi_c_quotes,
+    expand_ifs_and_simple_vars,
+    extract_heredocs,
+)
+
+_WRAPPER_BINS = frozenset(
+    {
+        "sudo",
+        "doas",
+        "env",
+        "command",
+        "builtin",
+        "nohup",
+        "setsid",
+        "nice",
+        "ionice",
+        "stdbuf",
+        "strace",
+        "ltrace",
+        "unshare",
+        "chroot",
+        "taskset",
+        "chrt",
+        "flock",
+        "caffeinate",
+        "time",
+        "exec",
+    }
+)
+_WRAPPER_VAL_OPTS = frozenset(
+    {"-u", "--user", "-g", "--group", "-C", "-n", "-t", "-k", "-s", "-i", "-o", "-e", "-c", "-p", "-S", "-R"}
+)
+_CONTROL_PREFIXES = frozenset({"do", "then", "else", "elif", "!", "{", "}"})
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_SHELL_C_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
 
 
 @dataclass(frozen=True)
@@ -23,13 +54,44 @@ class ParsedSegment:
     prev_sep: str = ""
 
 
+def _unwrap_group(segment: str) -> str:
+    """Strip balanced outer shell grouping parens `( ... )` or braces `{ ...; }`."""
+    cur = segment.strip()
+    while len(cur) >= 2:
+        if cur[0] == "(" and cur[-1] == ")":
+            depth = 0
+            in_s = False
+            in_d = False
+            balanced = True
+            for idx, ch in enumerate(cur):
+                if ch == "'" and not in_d:
+                    in_s = not in_s
+                elif ch == '"' and not in_s:
+                    in_d = not in_d
+                elif not in_s and not in_d:
+                    if ch == "(":
+                        depth += 1
+                    elif ch == ")":
+                        depth -= 1
+                        if depth == 0 and idx < len(cur) - 1:
+                            balanced = False
+                            break
+            if balanced and depth == 0:
+                cur = cur[1:-1].strip()
+                continue
+        if cur.startswith("{") and cur.endswith("}") and (len(cur) > 2 and cur[1] in " \t\n"):
+            cur = cur[1:-1].strip().rstrip(";").strip()
+            continue
+        break
+    return cur
+
+
 def extract_subshells(command: str, max_depth: int = 4) -> list[str]:
-    """Extract nested `$(...)` and backtick subshell payloads without executing anything."""
+    """Extract nested `$(...)`, `<(...)`, `>(...)`, and backtick subshell payloads without execution."""
     found: list[str] = []
     if not command or max_depth <= 0:
         return found
 
-    # Extract $(...) with balanced parenthesis tracking while respecting single quotes.
     in_single = False
     in_double = False
     i = 0
@@ -139,6 +201,14 @@ def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
                     pending_sep = two
                     i += 2
                     continue
+                if two == "|&":
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append((pending_sep, seg))
+                    buf = []
+                    pending_sep = "|"
+                    i += 2
+                    continue
                 if ch in (";", "|", "\n"):
                     seg = "".join(buf).strip()
                     if seg:
@@ -169,7 +239,7 @@ def _safe_shlex_split(segment: str) -> list[str]:
 
 
 def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
-    """Strip leading shell keywords, env assignments, and wrapper binaries (`sudo`, `env`, `timeout`)."""
+    """Strip leading shell keywords, env assignments, and wrapper binaries."""
     idx = 0
     n = len(tokens)
     while idx < n:
@@ -184,7 +254,12 @@ def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
                 tokens[next_idx].startswith("-") or (base == "env" and _ASSIGN_RE.match(tokens[next_idx]))
             ):
                 opt = tokens[next_idx]
+                if opt == "--":
+                    next_idx += 1
+                    break
                 next_idx += 2 if opt in _WRAPPER_VAL_OPTS else 1
+            if base in ("chroot", "flock") and next_idx < n:
+                next_idx += 1  # skip rootdir or lockfile
             if next_idx >= n:
                 return base, tuple(tokens[idx + 1 :])
             idx = next_idx
@@ -203,10 +278,9 @@ def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
     return os.path.basename(tokens[idx]), tuple(tokens[idx + 1 :])
 
 
-_SHELL_C_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
-
-
 def _extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
+    if exe == "eval" and args:
+        return " ".join(args)
     if exe not in _SHELL_C_BINS:
         return None
     i = 0
@@ -219,39 +293,85 @@ def _extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
         if tok == "--":
             break
         if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
-            if i + 1 < len(args):
-                return args[i + 1]
-            return None
-        if not tok.startswith("-"):
-            # Keep scanning for a trailing here-string (`sh script <<< ...` or `bash <<< ...`)
-            i += 1
-            continue
+            return args[i + 1] if i + 1 < len(args) else None
         i += 1
     return None
 
 
-def parse_command(command: str, max_depth: int = 4) -> list[ParsedSegment]:
-    """Parse a shell string into top-level segments plus subshell and `sh -c`/`<<<` nested segments."""
+def _append_segment_and_nested(
+    parsed: list[ParsedSegment],
+    raw: str,
+    sep: str,
+    *,
+    is_subshell: bool,
+    max_depth: int,
+) -> None:
+    unwrapped = _unwrap_group(raw)
+    if unwrapped != raw.strip() and max_depth > 1:
+        for inner in parse_command(unwrapped, max_depth - 1):
+            parsed.append(
+                ParsedSegment(
+                    raw=inner.raw,
+                    tokens=inner.tokens,
+                    executable=inner.executable,
+                    args=inner.args,
+                    is_subshell=is_subshell or inner.is_subshell,
+                    prev_sep=inner.prev_sep or sep,
+                )
+            )
+        return
+
+    toks = _safe_shlex_split(unwrapped)
+    # Strip trailing brace token left by `{ cmd; }`
+    while toks and toks[-1] == "}":
+        toks.pop()
+    exe, args = strip_wrappers(toks)
+    parsed.append(
+        ParsedSegment(
+            raw=unwrapped,
+            tokens=tuple(toks),
+            executable=exe,
+            args=args,
+            is_subshell=is_subshell,
+            prev_sep=sep,
+        )
+    )
+    nested = _extract_shell_c_payload(exe, args)
+    if nested and max_depth > 1:
+        for inner in parse_command(nested, max_depth - 1):
+            parsed.append(
+                ParsedSegment(
+                    raw=inner.raw,
+                    tokens=inner.tokens,
+                    executable=inner.executable,
+                    args=inner.args,
+                    is_subshell=True,
+                    prev_sep=inner.prev_sep,
+                )
+            )
+
+
+def parse_command_with_heredocs(
+    command: str, max_depth: int = 4
+) -> tuple[list[ParsedSegment], dict[str, str]]:
+    """Parse a shell string into segments plus inline heredoc-redirected script bodies."""
     parsed: list[ParsedSegment] = []
     if not command or max_depth <= 0:
-        return parsed
+        return parsed, {}
 
-    for sep, raw in split_pipeline_with_seps(command):
-        toks = _safe_shlex_split(raw)
-        exe, args = strip_wrappers(toks)
-        parsed.append(
-            ParsedSegment(
-                raw=raw,
-                tokens=tuple(toks),
-                executable=exe,
-                args=args,
-                is_subshell=False,
-                prev_sep=sep,
-            )
-        )
-        nested = _extract_shell_c_payload(exe, args)
-        if nested:
-            for inner in parse_command(nested, max_depth - 1):
+    hd = extract_heredocs(command)
+    normalized = expand_ifs_and_simple_vars(decode_ansi_c_quotes(hd.stripped_command))
+
+    for sep, raw in split_pipeline_with_seps(normalized):
+        _append_segment_and_nested(parsed, raw, sep, is_subshell=False, max_depth=max_depth)
+
+    for sub in extract_subshells(normalized, max_depth=max_depth):
+        for sep, raw in split_pipeline_with_seps(sub):
+            _append_segment_and_nested(parsed, raw, sep, is_subshell=True, max_depth=max_depth)
+
+    for body in hd.exec_bodies:
+        if max_depth > 1:
+            for inner in parse_command(body, max_depth - 1):
                 parsed.append(
                     ParsedSegment(
                         raw=inner.raw,
@@ -263,31 +383,10 @@ def parse_command(command: str, max_depth: int = 4) -> list[ParsedSegment]:
                     )
                 )
 
-    for sub in extract_subshells(command, max_depth=max_depth):
-        for sep, raw in split_pipeline_with_seps(sub):
-            toks = _safe_shlex_split(raw)
-            exe, args = strip_wrappers(toks)
-            parsed.append(
-                ParsedSegment(
-                    raw=raw,
-                    tokens=tuple(toks),
-                    executable=exe,
-                    args=args,
-                    is_subshell=True,
-                    prev_sep=sep,
-                )
-            )
-            nested = _extract_shell_c_payload(exe, args)
-            if nested:
-                for inner in parse_command(nested, max_depth - 1):
-                    parsed.append(
-                        ParsedSegment(
-                            raw=inner.raw,
-                            tokens=inner.tokens,
-                            executable=inner.executable,
-                            args=inner.args,
-                            is_subshell=True,
-                            prev_sep=inner.prev_sep,
-                        )
-                    )
-    return parsed
+    return parsed, hd.inline_files
+
+
+def parse_command(command: str, max_depth: int = 4) -> list[ParsedSegment]:
+    """Parse a shell string into top-level, subshell, `sh -c`/`eval`/`<<<`, and heredoc segments."""
+    segments, _ = parse_command_with_heredocs(command, max_depth=max_depth)
+    return segments

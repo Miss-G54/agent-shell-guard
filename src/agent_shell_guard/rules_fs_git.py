@@ -1,9 +1,12 @@
 """Filesystem, block-device, Git, and inline-interpreter destructive rules."""
 from __future__ import annotations
 
+import ast
+import posixpath
 import re
 
 from agent_shell_guard.models import Finding, Severity
+from agent_shell_guard.rules_git import check_git_segment
 from agent_shell_guard.tokenizer import ParsedSegment
 
 _DANGEROUS_RM_TARGETS = frozenset(
@@ -38,10 +41,8 @@ _BLOCK_DEV_RE = re.compile(
     r"^/dev/(?:sd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|nvme\d+n\d+(?:p\d+)?"
     r"|hd[a-z]\d*|mmcblk\d+(?:p\d+)?|md\d+|disk\d+)$"
 )
-_GIT_GLOBAL_VAL_OPTS = frozenset(
-    {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
-)
-_INLINE_EXEC_BINS = frozenset({"python", "python3", "node", "perl", "ruby"})
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+_NON_PY_INLINE_BINS = frozenset({"node", "perl", "ruby"})
 _INLINE_DESTRUCTIVE_RE = re.compile(
     r"(?:shutil\.rmtree\s*\(\s*['\"](?:/|/\*|/etc|/usr|/var|/home|~)['\"]"
     r"|rmSync\s*\(\s*['\"](?:/|/\*|/etc|/usr|/var|/home|~)['\"]"
@@ -49,20 +50,28 @@ _INLINE_DESTRUCTIVE_RE = re.compile(
     r"(?:rm\s+-[a-zA-Z]*r[a-zA-Z]*\s+/|docker['\",\s]+(?:system|container|volume)['\",\s]+prune"
     r"|docker['\",\s]+(?:rm|stop|kill)['\",\s]+.*docker\s+ps|mkfs|wipefs|dd\s+if=))"
 )
+_SHELL_DANGER_SNIPPET_RE = re.compile(
+    r"(?:rm\s+-[a-zA-Z]*r[a-zA-Z]*\s+(?:/+|/\*|~|\$HOME)(?:$|[\s;|&'\"])"
+    r"|docker\s+(?:system|container|volume)\s+prune"
+    r"|docker\s+(?:rm|stop|kill)\b.*docker\s+ps|\bmkfs(?:\.\w+)?\b|\bwipefs\b|\bdd\b[^\n]*of=/dev/)"
+)
 
 
-def _git_subcommand(args: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
-    i = 0
-    while i < len(args):
-        tok = args[i]
-        if tok in _GIT_GLOBAL_VAL_OPTS:
-            i += 2
-            continue
-        if tok.startswith("-"):
-            i += 1
-            continue
-        return tok, args[i + 1 :]
-    return "", ()
+def _normalize_fs_target(tok: str) -> str:
+    raw = tok.strip()
+    if not raw:
+        return ""
+    if raw in ("~", "~/*", "$HOME", "${HOME}", "$HOME/*", "${HOME}/*", "*"):
+        return raw
+    if raw.startswith("/") or "/." in raw or raw in (".", ".."):
+        had_glob_star = raw.endswith("/*")
+        norm = posixpath.normpath(raw[:-2] if had_glob_star else raw)
+        if norm.startswith("//"):
+            norm = "/" + norm.lstrip("/")
+        if had_glob_star and norm == "/":
+            return "/*"
+        return norm
+    return raw.rstrip("/") or "/"
 
 
 def _has_recursive_flag(args: tuple[str, ...], *, uppercase_only: bool = False) -> bool:
@@ -78,8 +87,8 @@ def _has_recursive_flag(args: tuple[str, ...], *, uppercase_only: bool = False) 
     return False
 
 
-def _extract_inline_code(exe: str, args: tuple[str, ...]) -> str:
-    flag = "-c" if exe in ("python", "python3") else "-e"
+def _extract_inline_code(is_python: bool, args: tuple[str, ...]) -> str:
+    flag = "-c" if is_python else "-e"
     i = 0
     while i < len(args):
         tok = args[i]
@@ -89,6 +98,72 @@ def _extract_inline_code(exe: str, args: tuple[str, ...]) -> str:
             return args[i + 1]
         i += 1
     return ""
+
+
+def _const_str(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _const_cmd_string(node: ast.AST) -> str | None:
+    s = _const_str(node)
+    if s is not None:
+        return s
+    if isinstance(node, (ast.List, ast.Tuple)):
+        parts: list[str] = []
+        for el in node.elts:
+            es = _const_str(el)
+            if es is None:
+                return None
+            parts.append(es)
+        return " ".join(parts)
+    return None
+
+
+def _is_dangerous_python_ast(code: str) -> bool:
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return bool(_INLINE_DESTRUCTIVE_RE.search(code))
+
+    mod_aliases: dict[str, str] = {}
+    fn_aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                mod_aliases[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                fn_aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fq = ""
+        if isinstance(node.func, ast.Name):
+            fq = fn_aliases.get(node.func.id, node.func.id)
+        elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+            mod = mod_aliases.get(node.func.value.id, node.func.value.id)
+            fq = f"{mod}.{node.func.attr}"
+
+        if fq in ("shutil.rmtree", "os.removedirs") and node.args:
+            arg0 = _const_str(node.args[0])
+            if arg0 and _normalize_fs_target(arg0) in _DANGEROUS_RM_TARGETS:
+                return True
+        if fq in (
+            "os.system",
+            "os.popen",
+            "subprocess.run",
+            "subprocess.Popen",
+            "subprocess.call",
+            "subprocess.check_call",
+            "subprocess.check_output",
+        ) and node.args:
+            cmd_str = _const_cmd_string(node.args[0])
+            if cmd_str and _SHELL_DANGER_SNIPPET_RE.search(cmd_str):
+                return True
+    return False
 
 
 def _check_block_device_wipe(seg: ParsedSegment) -> Finding | None:
@@ -127,57 +202,6 @@ def _check_block_device_wipe(seg: ParsedSegment) -> Finding | None:
     return None
 
 
-def _check_git_segment(seg: ParsedSegment) -> Finding | None:
-    sub, rest = _git_subcommand(seg.args)
-    if sub == "push":
-        force = any(t in ("-f", "--force", "--mirror") for t in rest)
-        pos = [t for t in rest if not t.startswith("-")]
-        hits_main = not pos or any(p.split(":")[-1] in ("main", "master") for p in pos)
-        if force and hits_main:
-            return Finding(
-                "ASG-GIT-001",
-                Severity.HIGH,
-                "git",
-                "Force-pushing to `main`/`master` rewrites shared history.",
-                seg.raw,
-                "Push to a feature branch or use `--force-with-lease` on a non-main branch.",
-            )
-    elif sub == "reset" and "--hard" in rest:
-        return Finding(
-            "ASG-GIT-001",
-            Severity.HIGH,
-            "git",
-            "`git reset --hard` permanently discards uncommitted tracked changes.",
-            seg.raw,
-            "Use `git stash` or inspect `git diff` before resetting.",
-        )
-    elif sub == "clean":
-        joined = "".join(t[1:] for t in rest if t.startswith("-") and not t.startswith("--"))
-        has_force = "f" in joined or "--force" in rest
-        has_wipe = "d" in joined or "x" in joined or "X" in joined
-        if has_force and has_wipe and "-n" not in rest and "--dry-run" not in rest:
-            return Finding(
-                "ASG-GIT-001",
-                Severity.HIGH,
-                "git",
-                "`git clean -f` with `-d`/`-x` permanently deletes untracked files.",
-                seg.raw,
-                "Run `git clean -nd` first to preview files before deleting.",
-            )
-    elif sub == "branch" and ("-D" in rest or "--delete" in rest):
-        pos = [t for t in rest if not t.startswith("-")]
-        if any(b in ("main", "master") for b in pos):
-            return Finding(
-                "ASG-GIT-001",
-                Severity.HIGH,
-                "git",
-                "Deleting protected primary branch `main`/`master` risks losing repo history.",
-                seg.raw,
-                "Only delete merged feature branches, never `main` or `master`.",
-            )
-    return None
-
-
 def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Finding]:
     findings: list[Finding] = []
     for seg in segments:
@@ -190,7 +214,7 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
                     stop_opts = True
                     continue
                 if stop_opts or not tok.startswith("-"):
-                    targets.append(tok.rstrip("/") or "/")
+                    targets.append(_normalize_fs_target(tok))
             if _has_recursive_flag(seg.args):
                 for tgt in targets:
                     if tgt in _DANGEROUS_RM_TARGETS:
@@ -211,7 +235,7 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
                 _has_recursive_flag(seg.args, uppercase_only=True)
                 and any(t in ("777", "000", "a+rwx") for t in seg.args)
                 and any(
-                    (t.rstrip("/") or "/") in _ROOT_PERM_TARGETS
+                    _normalize_fs_target(t) in _ROOT_PERM_TARGETS
                     for t in seg.args
                     if not t.startswith("-")
                 )
@@ -229,7 +253,7 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
 
         elif exe == "chown":
             if _has_recursive_flag(seg.args, uppercase_only=True) and any(
-                (t.rstrip("/") or "/") in _ROOT_PERM_TARGETS for t in seg.args if not t.startswith("-")
+                _normalize_fs_target(t) in _ROOT_PERM_TARGETS for t in seg.args if not t.startswith("-")
             ):
                 findings.append(
                     Finding(
@@ -243,11 +267,13 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
                 )
 
         elif exe == "find" and "-delete" in seg.args:
-            roots = []
+            roots: list[str] = []
             for tok in seg.args:
                 if tok.startswith("-") or tok in ("!", "(", ")"):
                     break
-                roots.append(tok.rstrip("/") or "/")
+                roots.append(_normalize_fs_target(tok))
+            if not roots:
+                roots.append(".")
             if any(r in _DANGEROUS_RM_TARGETS for r in roots):
                 findings.append(
                     Finding(
@@ -261,12 +287,26 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
                 )
 
         elif exe == "git" and seg.args:
-            git_f = _check_git_segment(seg)
+            git_f = check_git_segment(seg)
             if git_f:
                 findings.append(git_f)
 
-        elif exe in _INLINE_EXEC_BINS:
-            code = _extract_inline_code(exe, seg.args)
+        elif _PYTHON_BIN_RE.match(exe):
+            code = _extract_inline_code(True, seg.args)
+            if code and _is_dangerous_python_ast(code):
+                findings.append(
+                    Finding(
+                        "ASG-EXEC-001",
+                        Severity.CRITICAL,
+                        "execution",
+                        f"Inline `{exe}` one-liner invokes catastrophic filesystem or Docker wipe.",
+                        seg.raw,
+                        "Avoid destructive one-liners; run audited scoped scripts instead.",
+                    )
+                )
+
+        elif exe in _NON_PY_INLINE_BINS:
+            code = _extract_inline_code(False, seg.args)
             if code and _INLINE_DESTRUCTIVE_RE.search(code):
                 findings.append(
                     Finding(

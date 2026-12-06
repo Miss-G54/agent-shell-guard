@@ -11,7 +11,11 @@ _NET_SINKS = frozenset({"curl", "wget", "nc", "ncat", "netcat", "socat", "scp"})
 _SHELL_INTERPRETERS = frozenset(
     {"sh", "bash", "zsh", "dash", "fish", "ksh", "python", "python3", "perl", "ruby", "node"}
 )
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _SUBSHELL_EXEC_BINS = _SHELL_INTERPRETERS | frozenset({"eval", "source", "."})
+_SECRET_READERS = frozenset(
+    {"cat", "head", "tail", "less", "more", "tac", "nl", "base64", "xxd", "gzip", "tar"}
+)
 _SECRET_PATH_RE = re.compile(
     r"(?:^|[\s=@:'\"/])(?:\.env(?:\.[A-Za-z0-9_-]+)?|id_rsa|id_ed25519|\.ssh/"
     r"|\.aws/credentials|/etc/shadow|\.netrc|\.pgpass)(?:$|[\s'\":])"
@@ -19,57 +23,119 @@ _SECRET_PATH_RE = re.compile(
 _INTERACTIVE_BINS = frozenset({"vim", "vi", "nvim", "nano", "less", "more", "htop", "watch"})
 
 
+def _is_shell_interpreter(exe: str) -> bool:
+    return exe in _SHELL_INTERPRETERS or bool(_PYTHON_BIN_RE.match(exe))
+
+
+def _is_decoder_stage(seg: ParsedSegment) -> str:
+    exe = seg.executable
+    if exe in ("base64", "base32") and any(t in ("-d", "--decode", "-D") for t in seg.args):
+        return exe
+    if exe == "xxd" and any(
+        t == "-r" or (t.startswith("-") and not t.startswith("--") and "r" in t[1:]) for t in seg.args
+    ):
+        return "xxd -r"
+    if exe == "rev":
+        return "rev"
+    if exe == "openssl" and "enc" in seg.args and any(t in ("-d", "-decrypt") for t in seg.args):
+        return "openssl enc -d"
+    return ""
+
+
+def _split_pipe_chains(segments: list[ParsedSegment]) -> list[list[ParsedSegment]]:
+    chains: list[list[ParsedSegment]] = []
+    cur: list[ParsedSegment] = []
+    for seg in segments:
+        if cur and seg.prev_sep == "|" and seg.is_subshell == cur[-1].is_subshell:
+            cur.append(seg)
+        else:
+            if cur:
+                chains.append(cur)
+            cur = [seg]
+    if cur:
+        chains.append(cur)
+    return chains
+
+
 def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -> list[Finding]:
     findings: list[Finding] = []
     top = [s for s in segments if not s.is_subshell]
     sub_has_net_client = any(s.is_subshell and s.executable in _NET_CLIENTS for s in segments)
 
-    # Check exact pipe relations (`|`) between adjacent segments (no false positives across `&&`/`;`)
-    for i in range(len(segments) - 1):
-        cur, nxt = segments[i], segments[i + 1]
-        if nxt.prev_sep != "|" or cur.is_subshell != nxt.is_subshell:
+    for chain in _split_pipe_chains(segments):
+        if len(chain) < 2:
             continue
-        if cur.executable in _NET_CLIENTS and nxt.executable in _SHELL_INTERPRETERS:
+        net_src = next((s for s in chain[:-1] if s.executable in _NET_CLIENTS), None)
+        shell_dst = next((s for s in chain[1:] if _is_shell_interpreter(s.executable)), None)
+        if net_src is not None and shell_dst is not None and chain.index(net_src) < chain.index(shell_dst):
             findings.append(
                 Finding(
                     "ASG-NET-001",
                     Severity.CRITICAL,
                     "network",
-                    f"Piping `{cur.executable}` into `{nxt.executable}` runs unverified remote code.",
-                    f"{cur.raw} | {nxt.raw}",
+                    (
+                        f"Piping `{net_src.executable}` into `{shell_dst.executable}` "
+                        "runs unverified remote code."
+                    ),
+                    " | ".join(s.raw for s in chain),
                     "Download the script, verify its SHA-256 checksum, inspect it, then execute.",
                 )
             )
-        if (
-            cur.executable == "base64"
-            and any(t in ("-d", "--decode", "-D") for t in cur.args)
-            and nxt.executable in _SHELL_INTERPRETERS
-        ):
-            findings.append(
-                Finding(
-                    "ASG-NET-001",
-                    Severity.CRITICAL,
-                    "network",
-                    f"Piping decoded base64 into `{nxt.executable}` executes obfuscated payloads.",
-                    f"{cur.raw} | {nxt.raw}",
-                    "Decode to a file and inspect plain text before executing.",
+        for i in range(len(chain) - 1):
+            cur, nxt = chain[i], chain[i + 1]
+            dec = _is_decoder_stage(cur)
+            if dec and _is_shell_interpreter(nxt.executable):
+                findings.append(
+                    Finding(
+                        "ASG-NET-001",
+                        Severity.CRITICAL,
+                        "network",
+                        (
+                            f"Piping decoded `{dec}` output into `{nxt.executable}` "
+                            "executes obfuscated payloads."
+                        ),
+                        f"{cur.raw} | {nxt.raw}",
+                        "Decode to a file and inspect plain text before executing.",
+                    )
                 )
-            )
-        if cur.executable in ("env", "printenv") and nxt.executable in _NET_SINKS:
+        env_src = next((s for s in chain[:-1] if s.executable in ("env", "printenv")), None)
+        sink_dst = next((s for s in chain[1:] if s.executable in _NET_SINKS), None)
+        if env_src is not None and sink_dst is not None and chain.index(env_src) < chain.index(sink_dst):
             findings.append(
                 Finding(
                     "ASG-SEC-001",
                     Severity.CRITICAL,
                     "secrets",
-                    f"Piping `{cur.executable}` to `{nxt.executable}` risks leaking environment secrets.",
-                    f"{cur.raw} | {nxt.raw}",
+                    (
+                        f"Piping `{env_src.executable}` to `{sink_dst.executable}` "
+                        "risks leaking environment secrets."
+                    ),
+                    " | ".join(s.raw for s in chain),
                     "Never stream raw environment variables to external network commands.",
+                )
+            )
+        sec_src = next(
+            (s for s in chain[:-1] if s.executable in _SECRET_READERS and _SECRET_PATH_RE.search(s.raw)),
+            None,
+        )
+        if sec_src is not None and sink_dst is not None and chain.index(sec_src) < chain.index(sink_dst):
+            findings.append(
+                Finding(
+                    "ASG-SEC-001",
+                    Severity.CRITICAL,
+                    "secrets",
+                    (
+                        f"Piping sensitive file reader (`{sec_src.executable}`) into "
+                        f"`{sink_dst.executable}` risks credential exfiltration."
+                    ),
+                    " | ".join(s.raw for s in chain),
+                    "Never stream credential files to outbound network tools.",
                 )
             )
 
     if sub_has_net_client:
         for seg in top:
-            if seg.executable in _SUBSHELL_EXEC_BINS:
+            if seg.executable in _SUBSHELL_EXEC_BINS or _PYTHON_BIN_RE.match(seg.executable):
                 findings.append(
                     Finding(
                         "ASG-NET-001",
