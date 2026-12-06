@@ -45,7 +45,15 @@ def _check_git_push(rest: tuple[str, ...], raw: str) -> Finding | None:
             raw,
             "Push explicit named feature branches instead of `--mirror`.",
         )
-    force_flag = any(t in ("-f", "--force") for t in rest)
+    force_flag = any(
+        t == "--force"
+        or t.startswith("--force=")
+        or t == "--force-with-lease"
+        or t.startswith("--force-with-lease=")
+        or t == "--force-if-includes"
+        or (t.startswith("-") and not t.startswith("--") and "f" in t[1:])
+        for t in rest
+    )
     delete_flag = any(t in ("-d", "--delete") for t in rest)
     pos: list[str] = []
     i = 0

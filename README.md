@@ -12,7 +12,7 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 
 - **Zero runtime dependencies** — pure Python standard library (`>=3.10`), sub-10ms startup.
 - **Evasion-hardened shell parser** — decodes Bash ANSI-C literals (`$'\x72\x6d'`), expands unquoted `$IFS` / `${IFS}`, folds simple literal `VAR=val` assignments, unwraps `(...)` / `{ ...; }` groups, preserves exact `|` / `|&` vs `&&`/`;` pipe chains, extracts nested `$(...)` / backticks / `<(...)` / heredocs (`bash <<EOF`, `cat <<EOF > x.sh && bash x.sh`), recursively inspects `sh -c`/`eval`/`<<<`, and strips wrapper chains (`sudo`, `doas`, `env`, `timeout`, `setsid`, `stdbuf`, `strace`, `unshare`, `chroot`, `builtin`, ...).
-- **Write-then-execute protection** — safely inspects referenced local shell scripts (`bash script.sh`, `source setup.sh`, `. ./x.sh`) using `O_NOFOLLOW` + `O_NONBLOCK` + regular-file size bounds (never hangs on FIFOs or loops on circular `source`), plus `Write`/`Edit` tool payload inspection in `hook` mode.
+- **Write-then-execute protection** — safely inspects referenced local shell and Python scripts (`bash script.sh`, `source setup.sh`, `python3 job.py`) using `O_NOFOLLOW` + `O_NONBLOCK` + regular-file size bounds (never hangs on FIFOs or loops on circular `source`), plus `Write`/`Edit` tool payload inspection (both shell and `.py`) in `hook` mode.
 - **Multi-agent hook formats (`PreToolUse` / `BeforeTool`) + `PATH` shim** — native stdin/stdout adapters for **Claude Code** (`--format claude`), **Gemini CLI** (`--format gemini`), **Cursor** (`--format cursor`), **Codex** (`--format codex`), and generic runners (`--format generic`), plus `agent-shell-guard shim` for executable `PATH` wrappers (`exit 126`).
 - **Customizable JSON policy** — protect named containers/prefixes, add `protected_paths`, toggle `inspect_scripts` / `inspect_writes`, downgrade rules to warn-only, disable specific rules, or add custom regex deny rules.
 - **CI & script auditing** — export **JSON** or **SARIF 2.1.0**.
@@ -25,14 +25,14 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 | `ASG-DOCKER-002` | `HIGH` | `docker` | `docker exec` with `-t` / `-it` / `--tty` (headless TTY hang) |
 | `ASG-DOCKER-003` | `CRITICAL` | `docker` | `docker rm/stop/kill/pause` against policy-protected containers or prefixes |
 | `ASG-DOCKER-004` | `CRITICAL` | `docker` | Container escape / host takeover flags on `run`/`create`: `--privileged`, `--pid=host`, high-risk `--cap-add` (`ALL`, `SYS_ADMIN`, `SYS_PTRACE`), host root mounts (`-v /:/host`), and daemon sockets (`docker.sock`) |
-| `ASG-FS-001` | `CRITICAL` | `filesystem` | Recursive `rm` (with POSIX path normalization catching `//`, `/./`, `/tmp/..`), bare or root `find -delete`, `chmod`, and `chown` on `/` or core system roots |
+| `ASG-FS-001` | `CRITICAL` | `filesystem` | Recursive `rm` (with POSIX path normalization catching `//`, `/./`, `/tmp/..`), bare/root `find -delete` / `find -exec` / `find \| xargs rm -rf`, `chmod`, and `chown` on `/` or core system roots |
 | `ASG-FS-002` | `CRITICAL` | `filesystem` | Raw block-device writes & formatting wipes (`dd of=/dev/*`, `mkfs*`, `wipefs`, `shred /dev/*`) |
-| `ASG-GIT-001` | `HIGH` | `git` | Force-push (`-f`/`--force`/`--mirror`/`+main`/`+HEAD:refs/heads/main`) or remote delete (`:main`, `--delete main`) on `main`/`master`, `git reset --hard`, `git clean -fd/-fx`, `git branch -D main` (incl. `git -C`) |
-| `ASG-EXEC-001` | `CRITICAL` | `execution` | Destructive inline one-liners (`python`/`python3.x -c` via `ast.parse()` resolving import aliases, plus `node`/`perl`/`ruby -e`) |
+| `ASG-GIT-001` | `HIGH` | `git` | Force-push (`-f`/`-fu`/`--force`/`--force-with-lease` on `main`/`master`, `--mirror`, `+HEAD:refs/heads/main`) or remote delete (`:main`, `--delete main`) on `main`/`master`, `git reset --hard`, `git clean -fd/-fx`, `git branch -D main` (incl. `git -C`) |
+| `ASG-EXEC-001` | `CRITICAL` | `execution` | Destructive inline & `.py` scripts (`python`/`python3.x -c` & `.py` via AST resolving `__import__`, `importlib`, `Path`, string concat, `base64`/`hex`/`rot13` `exec`/`eval`, plus `node`/`perl`/`ruby -e`) |
 | `ASG-NET-001` | `CRITICAL` | `network` | Multi-stage pipe-to-shell (`curl`/`wget` through `gunzip`/filters, `base64`/`base32 -d`, `xxd -r`, `rev`, `openssl enc -d`), `source <(curl ...)`, and `eval "$(curl ...)"` |
 | `ASG-SEC-001` | `CRITICAL` | `secrets` | Sending `.env`, SSH keys, AWS credentials, `/etc/shadow`, or `env`/`cat .env` output over `curl`/`wget`/`nc`/`scp` |
 | `ASG-TTY-001` | `WARN` | `tty` | Interactive editors/pagers (`vim`, `nano`, `less`, `top` without `-b`, `htop`, `watch`) |
-| `ASG-GUARD-001` | `CRITICAL` | `guard` | Modifying, truncating, or deleting agent hook/guard configs (`.claude/settings*.json`, `.gemini/settings*.json`, `.agents/hooks.json`, `.cursor/hooks.json`, `.codex/hooks.json`, or custom `protected_paths`) |
+| `ASG-GUARD-001` | `CRITICAL` | `guard` | Modifying, truncating, or deleting agent hook/guard configs via shell or Python AST (`.claude/settings*.json`, `.gemini/settings*.json`, `.agents/hooks.json`, `.cursor/hooks.json`, `.codex/hooks.json`, or custom `protected_paths`) |
 
 ## Quickstart
 

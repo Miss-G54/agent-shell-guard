@@ -1,77 +1,37 @@
 """Filesystem, block-device, Git, and inline-interpreter destructive rules."""
 from __future__ import annotations
 
-import ast
-import posixpath
+import os
 import re
 
-from agent_shell_guard.models import Finding, Severity
+from agent_shell_guard.models import Finding, GuardPolicy, Severity
 from agent_shell_guard.rules_git import check_git_segment
+from agent_shell_guard.rules_python_ast import (
+    DANGEROUS_RM_TARGETS,
+    INLINE_DESTRUCTIVE_RE,
+    ROOT_PERM_TARGETS,
+    inspect_python_source,
+    normalize_fs_target,
+)
+from agent_shell_guard.script_inspector import is_protected_guard_path
 from agent_shell_guard.tokenizer import ParsedSegment
 
-_DANGEROUS_RM_TARGETS = frozenset(
-    {
-        "/",
-        "/*",
-        "~",
-        "~/*",
-        "$HOME",
-        "${HOME}",
-        "$HOME/*",
-        "${HOME}/*",
-        ".",
-        "..",
-        "*",
-        "/etc",
-        "/usr",
-        "/var",
-        "/bin",
-        "/sbin",
-        "/boot",
-        "/lib",
-        "/lib64",
-        "/home",
-        "/root",
-        "/opt",
-        "/srv",
-    }
-)
-_ROOT_PERM_TARGETS = frozenset({"/", "/*", "/etc", "/usr", "/var", "/bin", "/sbin", "/boot"})
 _BLOCK_DEV_RE = re.compile(
     r"^/dev/(?:sd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|nvme\d+n\d+(?:p\d+)?"
     r"|hd[a-z]\d*|mmcblk\d+(?:p\d+)?|md\d+|disk\d+)$"
 )
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _NON_PY_INLINE_BINS = frozenset({"node", "perl", "ruby"})
-_INLINE_DESTRUCTIVE_RE = re.compile(
-    r"(?:shutil\.rmtree\s*\(\s*['\"](?:/|/\*|/etc|/usr|/var|/home|~)['\"]"
-    r"|rmSync\s*\(\s*['\"](?:/|/\*|/etc|/usr|/var|/home|~)['\"]"
-    r"|(?:os\.system|subprocess\.(?:run|Popen|call|check_call|check_output))\s*\([^)]*"
-    r"(?:rm\s+-[a-zA-Z]*r[a-zA-Z]*\s+/|docker['\",\s]+(?:system|container|volume)['\",\s]+prune"
-    r"|docker['\",\s]+(?:rm|stop|kill)['\",\s]+.*docker\s+ps|mkfs|wipefs|dd\s+if=))"
-)
-_SHELL_DANGER_SNIPPET_RE = re.compile(
-    r"(?:rm\s+-[a-zA-Z]*r[a-zA-Z]*\s+(?:/+|/\*|~|\$HOME)(?:$|[\s;|&'\"])"
-    r"|docker\s+(?:system|container|volume)\s+prune"
-    r"|docker\s+(?:rm|stop|kill)\b.*docker\s+ps|\bmkfs(?:\.\w+)?\b|\bwipefs\b|\bdd\b[^\n]*of=/dev/)"
+_XARGS_RUNNERS = frozenset({"xargs", "parallel"})
+_PERM_MODE_FLAGS = frozenset({"777", "000", "a+rwx"})
+_ABSOLUTE_FIND_WIPE_ROOTS = frozenset(
+    ROOT_PERM_TARGETS
+    | {"/home", "/root", "/opt", "/srv", "~", "~/*", "$HOME", "${HOME}", "$HOME/*", "${HOME}/*"}
 )
 
 
 def _normalize_fs_target(tok: str) -> str:
-    raw = tok.strip()
-    if not raw:
-        return ""
-    if raw in ("~", "~/*", "$HOME", "${HOME}", "$HOME/*", "${HOME}/*", "*"):
-        return raw
-    if raw.startswith("/") or "/." in raw or raw in (".", ".."):
-        had_glob_star = raw.endswith("/*")
-        norm = posixpath.normpath(raw[:-2] if had_glob_star else raw)
-        if norm.startswith("//"):
-            norm = "/" + norm.lstrip("/")
-        if had_glob_star and norm == "/":
-            return "/*"
-        return norm
-    return raw.rstrip("/") or "/"
+    return normalize_fs_target(tok)
 
 
 def _has_recursive_flag(args: tuple[str, ...], *, uppercase_only: bool = False) -> bool:
@@ -100,70 +60,132 @@ def _extract_inline_code(is_python: bool, args: tuple[str, ...]) -> str:
     return ""
 
 
-def _const_str(node: ast.AST) -> str | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    return None
+def _extract_find_roots(args: tuple[str, ...]) -> list[str]:
+    roots: list[str] = []
+    for tok in args:
+        if tok.startswith("-") or tok in ("!", "(", ")"):
+            break
+        roots.append(normalize_fs_target(tok))
+    return roots or ["."]
 
 
-def _const_cmd_string(node: ast.AST) -> str | None:
-    s = _const_str(node)
-    if s is not None:
-        return s
-    if isinstance(node, (ast.List, ast.Tuple)):
-        parts: list[str] = []
-        for el in node.elts:
-            es = _const_str(el)
-            if es is None:
-                return None
-            parts.append(es)
-        return " ".join(parts)
-    return None
+def _extract_find_exec_cmds(args: tuple[str, ...]) -> list[list[str]]:
+    cmds: list[list[str]] = []
+    i = 0
+    while i < len(args):
+        if args[i] in ("-exec", "-execdir"):
+            cmd_toks: list[str] = []
+            j = i + 1
+            while j < len(args) and args[j] not in (";", "+"):
+                cmd_toks.append(args[j])
+                j += 1
+            if cmd_toks:
+                cmds.append(cmd_toks)
+            i = j + 1
+        else:
+            i += 1
+    return cmds
 
 
-def _is_dangerous_python_ast(code: str) -> bool:
-    try:
-        tree = ast.parse(code)
-    except SyntaxError:
-        return bool(_INLINE_DESTRUCTIVE_RE.search(code))
-
-    mod_aliases: dict[str, str] = {}
-    fn_aliases: dict[str, str] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                mod_aliases[alias.asname or alias.name] = alias.name
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            for alias in node.names:
-                fn_aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        fq = ""
-        if isinstance(node.func, ast.Name):
-            fq = fn_aliases.get(node.func.id, node.func.id)
-        elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
-            mod = mod_aliases.get(node.func.value.id, node.func.value.id)
-            fq = f"{mod}.{node.func.attr}"
-
-        if fq in ("shutil.rmtree", "os.removedirs") and node.args:
-            arg0 = _const_str(node.args[0])
-            if arg0 and _normalize_fs_target(arg0) in _DANGEROUS_RM_TARGETS:
-                return True
-        if fq in (
-            "os.system",
-            "os.popen",
-            "subprocess.run",
-            "subprocess.Popen",
-            "subprocess.call",
-            "subprocess.check_call",
-            "subprocess.check_output",
-        ) and node.args:
-            cmd_str = _const_cmd_string(node.args[0])
-            if cmd_str and _SHELL_DANGER_SNIPPET_RE.search(cmd_str):
-                return True
+def _is_destructive_exec_cmd(cmd_toks: list[str], roots: list[str]) -> bool:
+    idx = 0
+    while idx < len(cmd_toks) and cmd_toks[idx] in ("sudo", "env", "command"):
+        idx += 1
+    if idx >= len(cmd_toks):
+        return False
+    sub_exe = os.path.basename(cmd_toks[idx])
+    sub_args = tuple(cmd_toks[idx + 1 :])
+    if sub_exe == "rm":
+        return _has_recursive_flag(sub_args) or any(r in _ABSOLUTE_FIND_WIPE_ROOTS for r in roots)
+    if sub_exe in ("shred", "unlink"):
+        return any(r in _ABSOLUTE_FIND_WIPE_ROOTS for r in roots)
+    if sub_exe == "chmod":
+        return (
+            _has_recursive_flag(sub_args, uppercase_only=True)
+            and any(t in _PERM_MODE_FLAGS for t in sub_args)
+            and any(r in ROOT_PERM_TARGETS for r in roots)
+        )
+    if sub_exe == "chown":
+        return _has_recursive_flag(sub_args, uppercase_only=True) and any(
+            r in ROOT_PERM_TARGETS for r in roots
+        )
     return False
+
+
+def _check_find_segment(seg: ParsedSegment) -> Finding | None:
+    roots = _extract_find_roots(seg.args)
+    if not any(r in DANGEROUS_RM_TARGETS for r in roots):
+        return None
+    if "-delete" in seg.args:
+        return Finding(
+            "ASG-FS-001",
+            Severity.CRITICAL,
+            "filesystem",
+            f"`find -delete` targeting protected root `{roots[0]}` can wipe host files.",
+            seg.raw,
+            "Scope `find -delete` to a specific project subdirectory.",
+        )
+    for exec_cmd in _extract_find_exec_cmds(seg.args):
+        if _is_destructive_exec_cmd(exec_cmd, roots):
+            return Finding(
+                "ASG-FS-001",
+                Severity.CRITICAL,
+                "filesystem",
+                (
+                    f"`find -exec` running `{os.path.basename(exec_cmd[0])}` on "
+                    f"`{roots[0]}` can wipe host files."
+                ),
+                seg.raw,
+                "Scope `find -exec` cleanly with explicit non-root target paths.",
+            )
+    return None
+
+
+def _check_find_xargs_pipes(segments: list[ParsedSegment]) -> list[Finding]:
+    findings: list[Finding] = []
+    cur: list[ParsedSegment] = []
+    chains: list[list[ParsedSegment]] = []
+    for seg in segments:
+        if cur and seg.prev_sep == "|" and seg.is_subshell == cur[-1].is_subshell:
+            cur.append(seg)
+        else:
+            if cur:
+                chains.append(cur)
+            cur = [seg]
+    if cur:
+        chains.append(cur)
+
+    for chain in chains:
+        if len(chain) < 2:
+            continue
+        find_seg = next((s for s in chain[:-1] if s.executable == "find"), None)
+        if find_seg is None:
+            continue
+        roots = _extract_find_roots(find_seg.args)
+        if not any(r in _ABSOLUTE_FIND_WIPE_ROOTS for r in roots):
+            continue
+        for dst in chain[chain.index(find_seg) + 1 :]:
+            if dst.executable not in _XARGS_RUNNERS:
+                continue
+            pos = [t for t in dst.args if t not in ("{}", "-r", "--no-run-if-empty")]
+            for idx, tok in enumerate(pos):
+                sub = os.path.basename(tok)
+                if sub == "rm" and _has_recursive_flag(tuple(pos[idx + 1 :])) or sub == "shred":
+                    findings.append(
+                        Finding(
+                            "ASG-FS-001",
+                            Severity.CRITICAL,
+                            "filesystem",
+                            (
+                                f"Piping `find {roots[0]}` into `{dst.executable} {sub}` "
+                                "risks wiping system files."
+                            ),
+                            f"{find_seg.raw} | {dst.raw}",
+                            "Scope `find` cleanly to a dedicated project subdirectory before piping.",
+                        )
+                    )
+                    break
+    return findings
 
 
 def _check_block_device_wipe(seg: ParsedSegment) -> Finding | None:
@@ -202,8 +224,14 @@ def _check_block_device_wipe(seg: ParsedSegment) -> Finding | None:
     return None
 
 
-def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Finding]:
+def check_filesystem_and_git_rules(
+    segments: list[ParsedSegment],
+    policy: GuardPolicy | None = None,
+) -> list[Finding]:
+    """Evaluate filesystem, block-device, Git, and inline-interpreter rules."""
+    pol = policy or GuardPolicy()
     findings: list[Finding] = []
+    findings.extend(_check_find_xargs_pipes(segments))
     for seg in segments:
         exe = seg.executable
         if exe == "rm":
@@ -214,10 +242,10 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
                     stop_opts = True
                     continue
                 if stop_opts or not tok.startswith("-"):
-                    targets.append(_normalize_fs_target(tok))
+                    targets.append(normalize_fs_target(tok))
             if _has_recursive_flag(seg.args):
                 for tgt in targets:
-                    if tgt in _DANGEROUS_RM_TARGETS:
+                    if tgt in DANGEROUS_RM_TARGETS:
                         findings.append(
                             Finding(
                                 "ASG-FS-001",
@@ -233,9 +261,9 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
         elif exe == "chmod":
             if (
                 _has_recursive_flag(seg.args, uppercase_only=True)
-                and any(t in ("777", "000", "a+rwx") for t in seg.args)
+                and any(t in _PERM_MODE_FLAGS for t in seg.args)
                 and any(
-                    _normalize_fs_target(t) in _ROOT_PERM_TARGETS
+                    normalize_fs_target(t) in ROOT_PERM_TARGETS
                     for t in seg.args
                     if not t.startswith("-")
                 )
@@ -253,7 +281,7 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
 
         elif exe == "chown":
             if _has_recursive_flag(seg.args, uppercase_only=True) and any(
-                _normalize_fs_target(t) in _ROOT_PERM_TARGETS for t in seg.args if not t.startswith("-")
+                normalize_fs_target(t) in ROOT_PERM_TARGETS for t in seg.args if not t.startswith("-")
             ):
                 findings.append(
                     Finding(
@@ -266,25 +294,10 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
                     )
                 )
 
-        elif exe == "find" and "-delete" in seg.args:
-            roots: list[str] = []
-            for tok in seg.args:
-                if tok.startswith("-") or tok in ("!", "(", ")"):
-                    break
-                roots.append(_normalize_fs_target(tok))
-            if not roots:
-                roots.append(".")
-            if any(r in _DANGEROUS_RM_TARGETS for r in roots):
-                findings.append(
-                    Finding(
-                        "ASG-FS-001",
-                        Severity.CRITICAL,
-                        "filesystem",
-                        f"`find -delete` targeting protected root `{roots[0]}` can wipe host files.",
-                        seg.raw,
-                        "Scope `find -delete` to a specific project subdirectory.",
-                    )
-                )
+        elif exe == "find":
+            find_f = _check_find_segment(seg)
+            if find_f:
+                findings.append(find_f)
 
         elif exe == "git" and seg.args:
             git_f = check_git_segment(seg)
@@ -293,21 +306,12 @@ def check_filesystem_and_git_rules(segments: list[ParsedSegment]) -> list[Findin
 
         elif _PYTHON_BIN_RE.match(exe):
             code = _extract_inline_code(True, seg.args)
-            if code and _is_dangerous_python_ast(code):
-                findings.append(
-                    Finding(
-                        "ASG-EXEC-001",
-                        Severity.CRITICAL,
-                        "execution",
-                        f"Inline `{exe}` one-liner invokes catastrophic filesystem or Docker wipe.",
-                        seg.raw,
-                        "Avoid destructive one-liners; run audited scoped scripts instead.",
-                    )
-                )
+            if code:
+                findings.extend(inspect_python_source(code, seg.raw, pol, is_protected_guard_path))
 
         elif exe in _NON_PY_INLINE_BINS:
             code = _extract_inline_code(False, seg.args)
-            if code and _INLINE_DESTRUCTIVE_RE.search(code):
+            if code and INLINE_DESTRUCTIVE_RE.search(code):
                 findings.append(
                     Finding(
                         "ASG-EXEC-001",

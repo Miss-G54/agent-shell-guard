@@ -15,6 +15,8 @@ _MAX_SCRIPT_BYTES = 262_144
 _SHELL_RUNNERS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
 _SOURCE_RUNNERS = frozenset({"source", "."})
 _SCRIPT_EXTS = (".sh", ".bash", ".zsh", ".ksh", ".dash")
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
+_PYTHON_VAL_OPTS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
 
 _DEFAULT_GUARD_SUFFIXES = (
     ".claude/settings.json",
@@ -202,19 +204,17 @@ def _safe_read_regular_script(
         os.close(fd)
 
 
-def collect_referenced_scripts(
-    segments: list[ParsedSegment],
+def _collect_from_targets(
+    targets: list[str],
     *,
     inline_files: dict[str, str],
     inspect_disk: bool,
     seen_inodes: set[tuple[int, int]],
     seen_inline: set[str],
-    base_dir: Path | None = None,
+    base_dir: Path | None,
 ) -> list[tuple[str, str]]:
-    """Collect (label, script_text) payloads for write-then-execute shell invocations."""
     scripts: list[tuple[str, str]] = []
-    for seg in segments:
-        target = _extract_script_arg(seg)
+    for target in targets:
         if not target:
             continue
         norm_base = os.path.basename(target)
@@ -229,6 +229,73 @@ def collect_referenced_scripts(
             if text:
                 scripts.append((target, text))
     return scripts
+
+
+def _extract_python_script_arg(seg: ParsedSegment) -> str | None:
+    if _PYTHON_BIN_RE.match(seg.executable):
+        i = 0
+        args = seg.args
+        while i < len(args):
+            tok = args[i]
+            if tok in ("-c", "-m") or tok == "<<<" or tok.startswith("<<<"):
+                return None
+            if tok == "--":
+                return args[i + 1] if i + 1 < len(args) else None
+            if tok in _PYTHON_VAL_OPTS:
+                i += 2
+                continue
+            if tok.startswith("-"):
+                i += 1
+                continue
+            return tok
+        return None
+    if seg.tokens:
+        first = seg.tokens[0]
+        if ("/" in first) and first.lower().endswith(".py"):
+            return first
+    return None
+
+
+def collect_referenced_scripts(
+    segments: list[ParsedSegment],
+    *,
+    inline_files: dict[str, str],
+    inspect_disk: bool,
+    seen_inodes: set[tuple[int, int]],
+    seen_inline: set[str],
+    base_dir: Path | None = None,
+) -> list[tuple[str, str]]:
+    """Collect (label, script_text) payloads for write-then-execute shell invocations."""
+    targets = [t for seg in segments if (t := _extract_script_arg(seg))]
+    return _collect_from_targets(
+        targets,
+        inline_files=inline_files,
+        inspect_disk=inspect_disk,
+        seen_inodes=seen_inodes,
+        seen_inline=seen_inline,
+        base_dir=base_dir,
+    )
+
+
+def collect_referenced_python_scripts(
+    segments: list[ParsedSegment],
+    *,
+    inline_files: dict[str, str],
+    inspect_disk: bool,
+    seen_inodes: set[tuple[int, int]],
+    seen_inline: set[str],
+    base_dir: Path | None = None,
+) -> list[tuple[str, str]]:
+    """Collect (label, python_source) payloads for inline/heredoc/on-disk `.py` executions."""
+    targets = [t for seg in segments if (t := _extract_python_script_arg(seg))]
+    return _collect_from_targets(
+        targets,
+        inline_files=inline_files,
+        inspect_disk=inspect_disk,
+        seen_inodes=seen_inodes,
+        seen_inline=seen_inline,
+        base_dir=base_dir,
+    )
 
 
 def extract_file_write_info(payload: dict[str, Any]) -> tuple[str, str] | None:
@@ -270,3 +337,11 @@ def is_shell_script_write(file_path: str, content: str) -> bool:
         return True
     first_line = content.lstrip().splitlines()[0] if content.strip() else ""
     return bool(re.match(r"^#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba|z|da|k|a)?sh\b", first_line))
+
+
+def is_python_script_write(file_path: str, content: str) -> bool:
+    """Return True if a written file is a Python script by extension or shebang."""
+    if file_path.lower().endswith(".py"):
+        return True
+    first_line = content.lstrip().splitlines()[0] if content.strip() else ""
+    return bool(re.match(r"^#!\s*/(?:usr/)?bin/(?:env\s+)?python(?:\d+(?:\.\d+)*)?\b", first_line))

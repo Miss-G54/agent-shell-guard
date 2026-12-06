@@ -12,11 +12,14 @@ from agent_shell_guard.rules import (
     check_filesystem_and_git_rules,
     check_network_secrets_and_tty,
 )
+from agent_shell_guard.rules_python_ast import inspect_python_source
 from agent_shell_guard.script_inspector import (
     check_guard_tampering,
+    collect_referenced_python_scripts,
     collect_referenced_scripts,
     extract_file_write_info,
     is_protected_guard_path,
+    is_python_script_write,
     is_shell_script_write,
 )
 from agent_shell_guard.tokenizer import parse_command_with_heredocs
@@ -65,7 +68,7 @@ def _collect_raw_findings(
     segments, inline_files = parse_command_with_heredocs(cmd)
     raw_findings: list[Finding] = []
     raw_findings.extend(check_docker_rules(segments, pol))
-    raw_findings.extend(check_filesystem_and_git_rules(segments))
+    raw_findings.extend(check_filesystem_and_git_rules(segments, pol))
     raw_findings.extend(check_network_secrets_and_tty(cmd, segments))
     raw_findings.extend(check_guard_tampering(segments, pol))
 
@@ -102,6 +105,26 @@ def _collect_raw_findings(
                         f"{nf.message} (via script `{label}`)",
                         nf.segment,
                         nf.remediation,
+                    )
+                )
+        py_refs = collect_referenced_python_scripts(
+            segments,
+            inline_files=inline_files,
+            inspect_disk=pol.inspect_scripts,
+            seen_inodes=seen_inodes,
+            seen_inline=seen_inline,
+            base_dir=base_dir,
+        )
+        for label, py_body in py_refs:
+            for pf in inspect_python_source(py_body, label, pol, is_protected_guard_path):
+                raw_findings.append(
+                    Finding(
+                        pf.rule_id,
+                        pf.severity,
+                        pf.category,
+                        f"{pf.message} (via script `{label}`)",
+                        pf.segment,
+                        pf.remediation,
                     )
                 )
     return raw_findings
@@ -244,6 +267,19 @@ def evaluate_hook_payload(
                             f"{sf.message} (written to `{fpath}`)",
                             sf.segment,
                             sf.remediation,
+                        )
+                    )
+        elif pol.inspect_writes and content.strip() and is_python_script_write(fpath, content):
+            for pf in inspect_python_source(content, fpath, pol, is_protected_guard_path):
+                if pf.severity in (Severity.HIGH, Severity.CRITICAL):
+                    findings.append(
+                        Finding(
+                            pf.rule_id,
+                            pf.severity,
+                            pf.category,
+                            f"{pf.message} (written to `{fpath}`)",
+                            pf.segment,
+                            pf.remediation,
                         )
                     )
         res = _finalize_result(f"WRITE {fpath}", findings, pol)
