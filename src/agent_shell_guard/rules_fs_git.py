@@ -6,9 +6,13 @@ import re
 
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
 from agent_shell_guard.rules_git import check_git_segment
+from agent_shell_guard.rules_inline_eval import (
+    INLINE_EVAL_BIN_RE,
+    extract_inline_eval_code,
+    inspect_inline_code,
+)
 from agent_shell_guard.rules_python_ast import (
     DANGEROUS_RM_TARGETS,
-    INLINE_DESTRUCTIVE_RE,
     ROOT_PERM_TARGETS,
     inspect_python_source,
     normalize_fs_target,
@@ -21,7 +25,6 @@ _BLOCK_DEV_RE = re.compile(
     r"|hd[a-z]\d*|mmcblk\d+(?:p\d+)?|md\d+|disk\d+)$"
 )
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
-_NON_PY_INLINE_BINS = frozenset({"node", "perl", "ruby"})
 _XARGS_RUNNERS = frozenset({"xargs", "parallel"})
 _PERM_MODE_FLAGS = frozenset({"777", "000", "a+rwx"})
 _ABSOLUTE_FIND_WIPE_ROOTS = frozenset(
@@ -309,19 +312,10 @@ def check_filesystem_and_git_rules(
             if code:
                 findings.extend(inspect_python_source(code, seg.raw, pol, is_protected_guard_path))
 
-        elif exe in _NON_PY_INLINE_BINS:
-            code = _extract_inline_code(False, seg.args)
-            if code and INLINE_DESTRUCTIVE_RE.search(code):
-                findings.append(
-                    Finding(
-                        "ASG-EXEC-001",
-                        Severity.CRITICAL,
-                        "execution",
-                        f"Inline `{exe}` one-liner invokes catastrophic filesystem or Docker wipe.",
-                        seg.raw,
-                        "Avoid destructive one-liners; run audited scoped scripts instead.",
-                    )
-                )
+        elif INLINE_EVAL_BIN_RE.match(exe):
+            code = extract_inline_eval_code(exe, seg.args)
+            if code:
+                findings.extend(inspect_inline_code(exe, code, seg.raw, pol, is_protected_guard_path))
 
         else:
             dev_f = _check_block_device_wipe(seg)

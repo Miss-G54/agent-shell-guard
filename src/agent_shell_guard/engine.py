@@ -1,4 +1,4 @@
-"""Rule evaluation engine, JSON policy loader, and multi-agent PreToolUse hook adapter."""
+"""Rule evaluation engine, policy integration, and multi-agent PreToolUse hook adapter."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
+from agent_shell_guard.policy import discover_policy_path, load_policy
 from agent_shell_guard.rules import (
     check_docker_rules,
     check_filesystem_and_git_rules,
@@ -14,6 +15,7 @@ from agent_shell_guard.rules import (
 )
 from agent_shell_guard.rules_python_ast import inspect_python_source
 from agent_shell_guard.script_inspector import (
+    _norm_path_for_match,
     check_guard_tampering,
     collect_referenced_python_scripts,
     collect_referenced_scripts,
@@ -27,33 +29,39 @@ from agent_shell_guard.tokenizer import parse_command_with_heredocs
 _MAX_SCRIPT_DEPTH = 3
 
 
-def load_policy(path: str | Path) -> GuardPolicy:
-    """Load a custom JSON guard policy from disk."""
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    if not isinstance(raw, dict):
-        raise ValueError("Policy JSON root must be an object")
+def match_allowlist(cmd: str, pol: GuardPolicy) -> str | None:
+    """Return a human-readable match label if `cmd` is allowed by policy allowlist."""
+    norm = cmd.strip()
+    if not norm:
+        return None
+    for entry in pol.allowlist_commands:
+        if norm == entry.strip():
+            return f"command:{entry}"
+    for pat in pol.allowlist_patterns:
+        if re.search(pat, norm):
+            return f"pattern:{pat}"
+    return None
 
-    extra: list[tuple[str, str, str]] = []
-    for idx, item in enumerate(raw.get("extra_deny_patterns") or []):
-        if not isinstance(item, dict) or "pattern" not in item:
-            raise ValueError(f"extra_deny_patterns[{idx}] must be an object with 'pattern'")
-        rid = str(item.get("rule_id") or f"ASG-CUSTOM-{idx + 1:03d}")
-        pat = str(item["pattern"])
-        re.compile(pat)  # validate eagerly
-        msg = str(item.get("message") or f"Matched custom deny pattern {rid}")
-        extra.append((rid, pat, msg))
 
-    return GuardPolicy(
-        disabled_rules=frozenset(str(r) for r in (raw.get("disabled_rules") or [])),
-        warn_only_rules=frozenset(str(r) for r in (raw.get("warn_only_rules") or [])),
-        protected_containers=frozenset(str(c) for c in (raw.get("protected_containers") or [])),
-        protected_prefixes=tuple(str(p) for p in (raw.get("protected_prefixes") or [])),
-        extra_deny_patterns=tuple(extra),
-        fail_on_warn=bool(raw.get("fail_on_warn", False)),
-        inspect_scripts=bool(raw.get("inspect_scripts", True)),
-        inspect_writes=bool(raw.get("inspect_writes", True)),
-        protected_paths=tuple(str(p) for p in (raw.get("protected_paths") or [])),
-    )
+def _remap_extra_path_findings(findings: list[Finding], pol: GuardPolicy) -> list[Finding]:
+    if not pol.extra_path_rules:
+        return findings
+    sev_map = dict(pol.extra_rule_severities)
+    out: list[Finding] = []
+    for f in findings:
+        if f.rule_id != "ASG-GUARD-001":
+            out.append(f)
+            continue
+        remapped: Finding | None = None
+        hay = f"{f.message} {f.segment}"
+        for rid, raw_pth, msg in pol.extra_path_rules:
+            cnorm = _norm_path_for_match(raw_pth)
+            if cnorm and (cnorm in hay or raw_pth in hay):
+                sev = sev_map.get(rid, f.severity)
+                remapped = Finding(rid, sev, "custom", msg, f.segment, f.remediation)
+                break
+        out.append(remapped if remapped is not None else f)
+    return out
 
 
 def _collect_raw_findings(
@@ -72,10 +80,18 @@ def _collect_raw_findings(
     raw_findings.extend(check_network_secrets_and_tty(cmd, segments))
     raw_findings.extend(check_guard_tampering(segments, pol))
 
+    sev_map = dict(pol.extra_rule_severities)
     for rid, pat, msg in pol.extra_deny_patterns:
         if re.search(pat, cmd):
             raw_findings.append(
-                Finding(rid, Severity.CRITICAL, "custom", msg, cmd[:120], "Matched custom policy rule.")
+                Finding(
+                    rid,
+                    sev_map.get(rid, Severity.CRITICAL),
+                    "custom",
+                    msg,
+                    cmd[:120],
+                    "Matched custom policy rule.",
+                )
             )
 
     if depth < _MAX_SCRIPT_DEPTH and (pol.inspect_scripts or inline_files):
@@ -127,25 +143,83 @@ def _collect_raw_findings(
                         pf.remediation,
                     )
                 )
-    return raw_findings
+    return _remap_extra_path_findings(raw_findings, pol)
 
 
-def _finalize_result(cmd: str, raw_findings: list[Finding], pol: GuardPolicy) -> GuardResult:
+def _finalize_with_trace(
+    cmd: str, raw_findings: list[Finding], pol: GuardPolicy
+) -> tuple[GuardResult, str | None, list[dict[str, Any]]]:
+    allow_hit = match_allowlist(cmd, pol)
     filtered: list[Finding] = []
+    trace: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
+
     for f in raw_findings:
         if f.rule_id in pol.disabled_rules:
+            trace.append(
+                {
+                    "rule_id": f.rule_id,
+                    "original_severity": f.severity.value,
+                    "effective_severity": f.severity.value,
+                    "status": "disabled",
+                    "message": f.message,
+                    "segment": f.segment,
+                }
+            )
             continue
         key = (f.rule_id, f.message)
         if key in seen:
+            trace.append(
+                {
+                    "rule_id": f.rule_id,
+                    "original_severity": f.severity.value,
+                    "effective_severity": f.severity.value,
+                    "status": "deduplicated",
+                    "message": f.message,
+                    "segment": f.segment,
+                }
+            )
             continue
         seen.add(key)
+
+        eff_sev = f.severity
+        status = "kept"
         if f.rule_id in pol.warn_only_rules and f.severity in (Severity.HIGH, Severity.CRITICAL):
-            filtered.append(
-                Finding(f.rule_id, Severity.WARN, f.category, f.message, f.segment, f.remediation)
+            eff_sev = Severity.WARN
+            status = "downgraded"
+        elif f.rule_id in pol.block_rules and f.severity in (Severity.INFO, Severity.WARN):
+            eff_sev = Severity.HIGH
+            status = "elevated"
+
+        if allow_hit is not None:
+            trace.append(
+                {
+                    "rule_id": f.rule_id,
+                    "original_severity": f.severity.value,
+                    "effective_severity": eff_sev.value,
+                    "status": "suppressed_by_allowlist",
+                    "message": f.message,
+                    "segment": f.segment,
+                }
             )
-        else:
-            filtered.append(f)
+            continue
+
+        eff_finding = (
+            Finding(f.rule_id, eff_sev, f.category, f.message, f.segment, f.remediation)
+            if eff_sev is not f.severity
+            else f
+        )
+        filtered.append(eff_finding)
+        trace.append(
+            {
+                "rule_id": f.rule_id,
+                "original_severity": f.severity.value,
+                "effective_severity": eff_sev.value,
+                "status": status,
+                "message": f.message,
+                "segment": f.segment,
+            }
+        )
 
     if any(f.severity in (Severity.HIGH, Severity.CRITICAL) for f in filtered):
         decision = Decision.DENY
@@ -154,7 +228,12 @@ def _finalize_result(cmd: str, raw_findings: list[Finding], pol: GuardPolicy) ->
     else:
         decision = Decision.ALLOW
 
-    return GuardResult(command=cmd, decision=decision, findings=tuple(filtered))
+    return GuardResult(command=cmd, decision=decision, findings=tuple(filtered)), allow_hit, trace
+
+
+def _finalize_result(cmd: str, raw_findings: list[Finding], pol: GuardPolicy) -> GuardResult:
+    res, _, _ = _finalize_with_trace(cmd, raw_findings, pol)
+    return res
 
 
 def evaluate_command(
@@ -223,7 +302,6 @@ def _format_hook_response(res: GuardResult, hook_format: str) -> dict[str, Any]:
         if res.blocked:
             return {"decision": "block", "reason": res.summary_reason()}
         return {"decision": "approve"}
-    # Both `generic` and `gemini` (`BeforeTool`) use `{decision: allow|deny, reason?: ...}`.
     if res.blocked:
         return {"decision": "deny", "reason": res.summary_reason()}
     return {"decision": "allow"}
@@ -282,9 +360,19 @@ def evaluate_hook_payload(
                             pf.remediation,
                         )
                     )
-        res = _finalize_result(f"WRITE {fpath}", findings, pol)
+        res = _finalize_result(f"WRITE {fpath}", _remap_extra_path_findings(findings, pol), pol)
         return _format_hook_response(res, hook_format), res
 
     cmd = extract_hook_command(payload)
     res = evaluate_command(cmd, policy=pol, base_dir=base_dir)
     return _format_hook_response(res, hook_format), res
+
+
+__all__ = [
+    "discover_policy_path",
+    "evaluate_command",
+    "evaluate_hook_payload",
+    "extract_hook_command",
+    "load_policy",
+    "match_allowlist",
+]

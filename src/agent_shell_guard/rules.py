@@ -67,7 +67,10 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         "Destructive inline interpreter one-liner",
         Severity.CRITICAL,
         "execution",
-        "Blocks inline `python -c` / `node -e` payloads invoking root deletion or mass Docker wipes.",
+        (
+            "Blocks destructive inline `python -c` (AST) and `node`/`bun`/`perl`/`ruby -e` payloads "
+            "(recursive root deletion, dangerous subprocesses, reverse shells, base64 eval)."
+        ),
     ),
     RuleSpec(
         "ASG-NET-001",

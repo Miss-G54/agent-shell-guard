@@ -1,37 +1,45 @@
-"""Command-line interface for agent-shell-guard."""
+"""Command-line interface for agent-shell-guard (`agent-shell-guard` / `asg`)."""
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from agent_shell_guard import __version__
-from agent_shell_guard.engine import evaluate_command, evaluate_hook_payload, load_policy
+from agent_shell_guard.engine import (
+    discover_policy_path,
+    evaluate_command,
+    evaluate_hook_payload,
+    load_policy,
+)
+from agent_shell_guard.explain import explain_command, format_explain_text
 from agent_shell_guard.models import GuardPolicy
 from agent_shell_guard.rules import BUILTIN_RULES
 from agent_shell_guard.shim import render_shim, write_shim
+
+_POLICY_HELP = (
+    "Path to JSON or TOML policy file (`.agent-shell-guard.toml`, `pyproject.toml`, `policy.json`), "
+    "or `auto` to discover in the current directory."
+)
 
 
 def _load_effective_policy(
     policy_path: str | None, strict: bool, *, no_inspect_scripts: bool = False
 ) -> GuardPolicy:
-    base = load_policy(policy_path) if policy_path else GuardPolicy()
+    if policy_path == "auto":
+        found = discover_policy_path()
+        base = load_policy(found) if found is not None else GuardPolicy()
+    elif policy_path:
+        base = load_policy(policy_path)
+    else:
+        base = GuardPolicy()
     fail_warn = True if strict else base.fail_on_warn
     inspect_scripts = False if no_inspect_scripts else base.inspect_scripts
     if fail_warn != base.fail_on_warn or inspect_scripts != base.inspect_scripts:
-        return GuardPolicy(
-            disabled_rules=base.disabled_rules,
-            warn_only_rules=base.warn_only_rules,
-            protected_containers=base.protected_containers,
-            protected_prefixes=base.protected_prefixes,
-            extra_deny_patterns=base.extra_deny_patterns,
-            fail_on_warn=fail_warn,
-            inspect_scripts=inspect_scripts,
-            inspect_writes=base.inspect_writes,
-            protected_paths=base.protected_paths,
-        )
+        return dataclasses.replace(base, fail_on_warn=fail_warn, inspect_scripts=inspect_scripts)
     return base
 
 
@@ -45,7 +53,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_check = sub.add_parser("check", help="Evaluate a single shell command string.")
     p_check.add_argument("cmd", help="Shell command string to inspect (use '-' to read from stdin).")
-    p_check.add_argument("--policy", help="Path to custom JSON policy file.")
+    p_check.add_argument("--policy", help=_POLICY_HELP)
     p_check.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
     p_check.add_argument(
         "--no-inspect-scripts",
@@ -55,8 +63,22 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON result.")
     p_check.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report.")
 
+    p_explain = sub.add_parser(
+        "explain",
+        help="Show step-by-step tokenization, deobfuscation, and rule-evaluation trace for a command.",
+    )
+    p_explain.add_argument("cmd", help="Shell command string to trace (use '-' to read from stdin).")
+    p_explain.add_argument("--policy", help=_POLICY_HELP)
+    p_explain.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_explain.add_argument(
+        "--no-inspect-scripts",
+        action="store_true",
+        help="Disable disk inspection of referenced local scripts.",
+    )
+    p_explain.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON trace.")
+
     p_hook = sub.add_parser("hook", help="Run as a PreToolUse JSON stdin/stdout hook.")
-    p_hook.add_argument("--policy", help="Path to custom JSON policy file.")
+    p_hook.add_argument("--policy", help=_POLICY_HELP)
     p_hook.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
     p_hook.add_argument(
         "--no-inspect-scripts",
@@ -72,7 +94,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_audit = sub.add_parser("audit", help="Audit a shell script or command log line-by-line.")
     p_audit.add_argument("file", help="Path to script/log file (use '-' for stdin).")
-    p_audit.add_argument("--policy", help="Path to custom JSON policy file.")
+    p_audit.add_argument("--policy", help=_POLICY_HELP)
     p_audit.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
     p_audit.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
 
@@ -82,7 +104,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_shim = sub.add_parser("shim", help="Generate an executable PATH wrapper shim for a binary.")
     p_shim.add_argument("binary", help="Binary name to wrap (e.g. 'docker', 'git', 'rm').")
     p_shim.add_argument("--real-bin", help="Absolute path to the real underlying executable.")
-    p_shim.add_argument("--policy", help="Optional path to JSON policy file enforced by the shim.")
+    p_shim.add_argument("--policy", help="Optional path to JSON/TOML policy file enforced by the shim.")
     p_shim.add_argument("--out", help="Output file path (writes executable 0755 file; omit for stdout).")
     p_shim.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY inside the shim.")
     return parser
@@ -152,6 +174,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"[{res.decision.value.upper()}] {res.summary_reason()}")
         return 1 if res.blocked else 0
+
+    if args.command == "explain":
+        cmd = sys.stdin.read() if args.cmd == "-" else args.cmd
+        trace = explain_command(cmd, policy=policy)
+        if args.as_json:
+            print(json.dumps(trace.to_dict(), indent=2))
+        else:
+            print(format_explain_text(trace))
+        return 1 if trace.result.blocked else 0
 
     if args.command == "hook":
         raw = sys.stdin.read().strip()

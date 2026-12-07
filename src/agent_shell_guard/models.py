@@ -52,9 +52,14 @@ class Finding:
 class GuardPolicy:
     disabled_rules: frozenset[str] = field(default_factory=frozenset)
     warn_only_rules: frozenset[str] = field(default_factory=frozenset)
+    block_rules: frozenset[str] = field(default_factory=frozenset)
     protected_containers: frozenset[str] = field(default_factory=frozenset)
     protected_prefixes: tuple[str, ...] = ()
     extra_deny_patterns: tuple[tuple[str, str, str], ...] = ()
+    extra_rule_severities: tuple[tuple[str, Severity], ...] = ()
+    extra_path_rules: tuple[tuple[str, str, str], ...] = ()
+    allowlist_commands: tuple[str, ...] = ()
+    allowlist_patterns: tuple[str, ...] = ()
     fail_on_warn: bool = False
     inspect_scripts: bool = True
     inspect_writes: bool = True
