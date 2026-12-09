@@ -6,8 +6,8 @@ import pytest
 from agent_shell_guard import Decision, GuardPolicy, __version__, evaluate_command
 
 
-def test_version_is_060() -> None:
-    assert __version__ == "0.6.0"
+def test_version_is_070() -> None:
+    assert __version__ == "0.7.0"
 
 
 class TestSec001HardenedExfil:

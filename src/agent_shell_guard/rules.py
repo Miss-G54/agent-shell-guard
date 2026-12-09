@@ -142,6 +142,43 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "`.agents/hooks.json`, `.cursor/hooks.json`, OpenWorker `config.toml`)."
         ),
     ),
+    RuleSpec(
+        "ASG-UNI-001",
+        "Unicode steganography, Bidi override, or homoglyph command spoof",
+        Severity.CRITICAL,
+        "obfuscation",
+        (
+            "Blocks hidden Unicode Tag smuggling (U+E0001..U+E007F), Bidi overrides, zero-width "
+            "splitters, OSC terminal spoofing, and Cyrillic/Greek homoglyph-spoofed command verbs."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-001",
+        "Hidden steganography or off-screen padding in skill/manifest",
+        Severity.HIGH,
+        "skill-security",
+        (
+            "Detects Unicode Tags, Bidi overrides, zero-width chars, and vertical (>=20 lines) or "
+            "horizontal (>=80 chars) padding hiding instructions inside skills or MCP manifests."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-002",
+        "Prompt injection or MCP cross-tool poisoning directive",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Detects instruction-override directives, user-concealment orders, and forced "
+            "cross-tool credential handling inside SKILL.md or MCP JSON descriptions."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-003",
+        "Dangerous shell, Python, or script payload inside skill bundle",
+        Severity.HIGH,
+        "skill-security",
+        "Audits fenced Markdown code blocks and bundled scripts inside skill folders.",
+    ),
 )
 
 __all__ = [

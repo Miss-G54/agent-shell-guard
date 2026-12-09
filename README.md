@@ -17,9 +17,10 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 - **TOML & JSON policy engine** — configure rules via **`.agent-shell-guard.toml`**, **`pyproject.toml` (`[tool.agent-shell-guard]`)** (stdlib `tomllib` on 3.11+, zero-dep fallback on 3.10), or legacy `policy.json` (plus `--policy auto` discovery): exact/regex allowlists, per-rule `block` / `warn` / `off` overrides, custom regex & protected-path rules, and protected containers/prefixes.
 - **Interactive explain traces (`asg explain`)** — step-by-step trace of heredoc stripping, ANSI-C decoding, `$IFS`/variable folding, wrapper stripping, inline-eval extraction, allowlist matches, and rule override statuses (human-readable text or `--json`).
 - **Multi-agent hook formats (`PreToolUse` / `BeforeTool`) + `PATH` shim** — native stdin/stdout adapters for **Claude Code** (`--format claude`), **Gemini CLI** (`--format gemini`), **Cursor** (`--format cursor`), **Codex** (`--format codex`), and generic runners (`--format generic`), plus `agent-shell-guard shim` for executable `PATH` wrappers (`exit 126`).
+- **Unicode steganography & skill/MCP auditing (`asg scan-skill`)** — catches hidden Unicode Tag smuggling (`U+E0001..U+E007F`), Bidi directional overrides, zero-width splitters (while allowing legitimate emoji ZWJ), Cyrillic/Greek homoglyph-spoofed command verbs, terminal OSC-8 smuggling, off-screen whitespace padding, MCP cross-tool poisoning directives, and dangerous fenced scripts inside `SKILL.md` / MCP manifests.
 - **CI & script auditing** — export **JSON** or **SARIF 2.1.0**.
 
-## Built-in Rules (15)
+## Built-in Rules (19)
 
 | Rule ID | Severity | Category | What it catches |
 |---|---|---|---|
@@ -38,6 +39,10 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 | `ASG-EVASION-001` | `HIGH` | `evasion` | Anti-forensics & audit wiping: `history -c`/`-d`, `unset HISTFILE`, `HISTSIZE=0`, deleting/truncating `*_history` or `/var/log/auth.log` / `/var/log/audit/*` |
 | `ASG-TTY-001` | `WARN` | `tty` | Interactive editors/pagers (`vim`, `nano`, `less`, `top` without `-b`, `htop`, `watch`) |
 | `ASG-GUARD-001` | `CRITICAL` | `guard` | Modifying, truncating, renaming, or deleting agent hook/guard configs via POSIX shell, PowerShell (`Set-Content`/`Add-Content`), Python AST, or Node/Bun/Perl/Ruby `-e` (`.claude/settings*.json`, `.gemini/settings*.json`, `.agents/hooks.json`, `.cursor/hooks.json`, `.codex/hooks.json`, OpenWorker `config.toml`, or custom `protected_paths`) |
+| `ASG-UNI-001` | `CRITICAL` | `obfuscation` | Hidden Unicode Tag smuggling (`U+E0001..U+E007F`), Bidi overrides (`U+202A..U+202E`/`U+2066..U+2069`), zero-width command splitters, OSC terminal spoofing, and Cyrillic/Greek homoglyph-spoofed command verbs (cleanly ignores benign multilingual filenames & emoji ZWJ sequences) |
+| `ASG-SKILL-001` | `HIGH` | `skill-security` | Unicode steganography and off-screen vertical (`>=20` blank lines) or horizontal (`>=80` padding chars) obfuscation in skills and MCP manifests (exempts fenced code blocks and GFM tables) |
+| `ASG-SKILL-002` | `CRITICAL` | `skill-security` | Prompt-override directives, user-concealment orders (`do not mention to user`), and forced cross-tool credential directives (`<IMPORTANT>` / MCP descriptions) |
+| `ASG-SKILL-003` | `HIGH` | `skill-security` | Embedded dangerous bash, PowerShell, Python, or Node/Bun/Perl/Ruby snippets inside Markdown code fences or bundled scripts in skill folders |
 
 ## Quickstart
 
@@ -65,6 +70,9 @@ echo '{"tool_name":"Write","tool_input":{"file_path":".claude/settings.json","co
 
 # Audit a script or command log
 asg audit deploy.sh --policy pyproject.toml --json
+
+# Audit an agent skill folder or MCP JSON manifest
+asg scan-skill ~/.agents/skills/new-skill --sarif
 
 # Generate an executable PATH shim (two-layer defense for nested scripts)
 asg shim docker --real-bin /usr/bin/docker --policy .agent-shell-guard.toml --out ~/.local/bin/docker

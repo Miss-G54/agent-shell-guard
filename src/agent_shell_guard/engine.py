@@ -26,6 +26,7 @@ from agent_shell_guard.script_inspector import (
     is_shell_script_write,
 )
 from agent_shell_guard.tokenizer import parse_command_with_heredocs
+from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
 _MAX_SCRIPT_DEPTH = 3
 
@@ -74,13 +75,24 @@ def _collect_raw_findings(
     seen_inline: set[str],
     base_dir: Path | None,
 ) -> list[Finding]:
-    segments, inline_files = parse_command_with_heredocs(cmd)
     raw_findings: list[Finding] = []
-    raw_findings.extend(check_docker_rules(segments, pol))
-    raw_findings.extend(check_filesystem_and_git_rules(segments, pol))
-    raw_findings.extend(check_network_secrets_and_tty(cmd, segments))
-    raw_findings.extend(check_persistence_and_evasion(cmd, segments))
-    raw_findings.extend(check_guard_tampering(segments, pol, command=cmd))
+    uni_findings, cleaned_cmd = inspect_and_normalize_command(cmd)
+    raw_findings.extend(uni_findings)
+
+    def _run_detectors(target_cmd: str) -> tuple[list[Any], dict[str, str]]:
+        segs, inl = parse_command_with_heredocs(target_cmd)
+        raw_findings.extend(check_docker_rules(segs, pol))
+        raw_findings.extend(check_filesystem_and_git_rules(segs, pol))
+        raw_findings.extend(check_network_secrets_and_tty(target_cmd, segs))
+        raw_findings.extend(check_persistence_and_evasion(target_cmd, segs))
+        raw_findings.extend(check_guard_tampering(segs, pol, command=target_cmd))
+        return segs, inl
+
+    segments, inline_files = _run_detectors(cmd)
+    if cleaned_cmd and cleaned_cmd != cmd:
+        clean_segs, clean_inl = _run_detectors(cleaned_cmd)
+        segments = segments or clean_segs
+        inline_files = {**inline_files, **clean_inl}
 
     sev_map = dict(pol.extra_rule_severities)
     for rid, pat, msg in pol.extra_deny_patterns:

@@ -10,8 +10,10 @@ from agent_shell_guard.engine import (
 from agent_shell_guard.explain import ExplainTrace, explain_command, format_explain_text
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.shim import render_shim, write_shim
+from agent_shell_guard.skill_scanner import scan_skill_path
+from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 __all__ = [
     "Decision",
     "ExplainTrace",
@@ -25,7 +27,9 @@ __all__ = [
     "evaluate_hook_payload",
     "explain_command",
     "format_explain_text",
+    "inspect_and_normalize_command",
     "load_policy",
     "render_shim",
+    "scan_skill_path",
     "write_shim",
 ]

@@ -19,6 +19,7 @@ from agent_shell_guard.explain import explain_command, format_explain_text
 from agent_shell_guard.models import GuardPolicy
 from agent_shell_guard.rules import BUILTIN_RULES
 from agent_shell_guard.shim import render_shim, write_shim
+from agent_shell_guard.skill_scanner import scan_skill_path
 
 _POLICY_HELP = (
     "Path to JSON or TOML policy file (`.agent-shell-guard.toml`, `pyproject.toml`, `policy.json`), "
@@ -107,6 +108,16 @@ def _build_parser() -> argparse.ArgumentParser:
     p_shim.add_argument("--policy", help="Optional path to JSON/TOML policy file enforced by the shim.")
     p_shim.add_argument("--out", help="Output file path (writes executable 0755 file; omit for stdout).")
     p_shim.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY inside the shim.")
+
+    p_skill = sub.add_parser(
+        "scan-skill",
+        help="Scan a SKILL.md, MCP JSON manifest, or skill folder for stego, poisoning, and risky code.",
+    )
+    p_skill.add_argument("target", help="Path to SKILL.md, MCP manifest JSON, or skill directory.")
+    p_skill.add_argument("--policy", help=_POLICY_HELP)
+    p_skill.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_skill.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON result.")
+    p_skill.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report.")
     return parser
 
 
@@ -217,5 +228,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             for item in flagged:
                 print(f"line {item['line']}: [{str(item['decision']).upper()}] {item['reason']}")
         return 1 if blocked_any else 0
+
+    if args.command == "scan-skill":
+        try:
+            res = scan_skill_path(args.target, policy=policy)
+        except OSError as exc:
+            sys.stderr.write(f"agent-shell-guard: scan-skill error: {exc}\n")
+            return 2
+        if args.sarif:
+            print(json.dumps(res.to_sarif(__version__), indent=2))
+        elif args.as_json:
+            print(json.dumps(res.to_dict(), indent=2))
+        else:
+            print(f"[{res.decision.value.upper()}] {res.summary_reason()}")
+        return 1 if res.blocked else 0
 
     return 2
