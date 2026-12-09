@@ -1,4 +1,4 @@
-"""Network pipe-to-shell, secret exfiltration, and headless TTY hang rules."""
+"""Network pipe-to-shell, secret exfiltration, credential vault, and headless TTY hang rules."""
 from __future__ import annotations
 
 import re
@@ -7,19 +7,72 @@ from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
 
 _NET_CLIENTS = frozenset({"curl", "wget"})
-_NET_SINKS = frozenset({"curl", "wget", "nc", "ncat", "netcat", "socat", "scp"})
+_NET_SINKS = frozenset(
+    {
+        "curl",
+        "wget",
+        "nc",
+        "ncat",
+        "netcat",
+        "socat",
+        "scp",
+        "rsync",
+        "http",
+        "xh",
+        "invoke-webrequest",
+        "iwr",
+        "invoke-restmethod",
+        "irm",
+    }
+)
 _SHELL_INTERPRETERS = frozenset(
     {"sh", "bash", "zsh", "dash", "fish", "ksh", "python", "python3", "perl", "ruby", "node"}
 )
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _SUBSHELL_EXEC_BINS = _SHELL_INTERPRETERS | frozenset({"eval", "source", "."})
 _SECRET_READERS = frozenset(
-    {"cat", "head", "tail", "less", "more", "tac", "nl", "base64", "xxd", "gzip", "tar"}
+    {"cat", "head", "tail", "less", "more", "tac", "nl", "base64", "xxd", "gzip", "tar", "cp"}
+)
+_ENV_DUMP_BINS = frozenset({"env", "printenv", "set"})
+_PS_LIST_BINS = frozenset({"get-childitem", "gci", "dir", "ls"})
+_PS_ENV_DRIVE_RE = re.compile(r"(?:^|[\s'\"])env:(?:$|[\s'\"\\/|])", re.IGNORECASE)
+
+# Boundary allows closing subshell parens, backticks, commas, semicolons, and URL/query delimiters.
+_BOUND_START = r"(?:^|[\s=@:'\"/(])"
+_BOUND_END = r"(?:$|[\s'\":)&;,}\]])"
+_ENV_FILE_PAT = r"\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[A-Za-z0-9_-]+)?"
+_VAULT_PATHS_PAT = (
+    r"id_(?:rsa|ed25519|ecdsa|dsa)(?!\.pub\b)"
+    r"|\.aws/credentials"
+    r"|\.config/gh/hosts\.yml"
+    r"|\.kube/config"
+    r"|\.docker/config\.json"
+    r"|\.gnupg/private-keys"
+    r"|/etc/g?shadow"
+    r"|\.netrc"
+    r"|\.pgpass"
+    r"|\.pypirc"
+    r"|\.npmrc"
 )
 _SECRET_PATH_RE = re.compile(
-    r"(?:^|[\s=@:'\"/])(?:\.env(?:\.[A-Za-z0-9_-]+)?|id_rsa|id_ed25519|\.ssh/"
-    r"|\.aws/credentials|/etc/shadow|\.netrc|\.pgpass)(?:$|[\s'\":])"
+    rf"{_BOUND_START}(?:{_ENV_FILE_PAT}|{_VAULT_PATHS_PAT}|\.ssh/(?!config\b)[^\s'\":)&;]+(?<!\.pub)|\.git/config){_BOUND_END}"
 )
+_GLOBAL_VAULT_RE = re.compile(rf"{_BOUND_START}(?:{_VAULT_PATHS_PAT}){_BOUND_END}")
+_SECRET_ENV_VAR_RE = re.compile(
+    r"(?:\$\{?|(?:\$env:))("
+    r"GITHUB_TOKEN|GH_TOKEN|GITLAB_TOKEN|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN"
+    r"|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|HF_TOKEN"
+    r"|STRIPE_SECRET_KEY|NPM_TOKEN|PYPI_TOKEN|SLACK_TOKEN|TELEGRAM_BOT_TOKEN"
+    r"|DATABASE_URL|DB_PASSWORD|PRIVATE_KEY"
+    r"|[A-Z0-9_]+_(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|PRIVATE_KEY|PASSWORD|PASSWD|SECRET)"
+    r")(?:\}|$|[^A-Za-z0-9_])",
+    re.IGNORECASE,
+)
+_LOCALHOST_URL_RE = re.compile(
+    r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:/|\b)",
+    re.IGNORECASE,
+)
+_ANY_URL_RE = re.compile(r"https?://[^\s'\"]+", re.IGNORECASE)
 _INTERACTIVE_BINS = frozenset({"vim", "vi", "nvim", "nano", "less", "more", "htop", "watch"})
 
 
@@ -57,11 +110,22 @@ def _split_pipe_chains(segments: list[ParsedSegment]) -> list[list[ParsedSegment
     return chains
 
 
-def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -> list[Finding]:
-    findings: list[Finding] = []
-    top = [s for s in segments if not s.is_subshell]
-    sub_has_net_client = any(s.is_subshell and s.executable in _NET_CLIENTS for s in segments)
+def _is_env_source(seg: ParsedSegment) -> bool:
+    exe_l = seg.executable.lower()
+    if exe_l in ("env", "printenv"):
+        return True
+    return exe_l in _PS_LIST_BINS and bool(_PS_ENV_DRIVE_RE.search(seg.raw))
 
+
+def _targets_only_localhost(raw: str) -> bool:
+    urls = _ANY_URL_RE.findall(raw)
+    if not urls:
+        return False
+    return all(bool(_LOCALHOST_URL_RE.match(u)) for u in urls)
+
+
+def _check_pipe_chains(segments: list[ParsedSegment]) -> list[Finding]:
+    findings: list[Finding] = []
     for chain in _split_pipe_chains(segments):
         if len(chain) < 2:
             continue
@@ -98,8 +162,8 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                         "Decode to a file and inspect plain text before executing.",
                     )
                 )
-        env_src = next((s for s in chain[:-1] if s.executable in ("env", "printenv")), None)
-        sink_dst = next((s for s in chain[1:] if s.executable in _NET_SINKS), None)
+        env_src = next((s for s in chain[:-1] if _is_env_source(s)), None)
+        sink_dst = next((s for s in chain[1:] if s.executable.lower() in _NET_SINKS), None)
         if env_src is not None and sink_dst is not None and chain.index(env_src) < chain.index(sink_dst):
             findings.append(
                 Finding(
@@ -132,6 +196,21 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                     "Never stream credential files to outbound network tools.",
                 )
             )
+    return findings
+
+
+def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -> list[Finding]:
+    findings = _check_pipe_chains(segments)
+    top = [s for s in segments if not s.is_subshell]
+    sub_has_net_client = any(s.is_subshell and s.executable in _NET_CLIENTS for s in segments)
+    sub_has_secret_src = any(
+        s.is_subshell
+        and (
+            _is_env_source(s)
+            or (s.executable in _SECRET_READERS and bool(_SECRET_PATH_RE.search(s.raw)))
+        )
+        for s in segments
+    )
 
     if sub_has_net_client:
         for seg in top:
@@ -147,18 +226,78 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                     )
                 )
 
+    if sub_has_secret_src:
+        for seg in top:
+            if seg.executable.lower() in _NET_SINKS:
+                findings.append(
+                    Finding(
+                        "ASG-SEC-001",
+                        Severity.CRITICAL,
+                        "secrets",
+                        f"Outbound `{seg.executable}` embeds secret file or environment subshell output.",
+                        seg.raw,
+                        "Never interpolate credential files or raw env output into network commands.",
+                    )
+                )
+
     for seg in segments:
-        if seg.executable in _NET_SINKS and _SECRET_PATH_RE.search(seg.raw):
+        exe_l = seg.executable.lower()
+        if exe_l in _NET_SINKS:
+            if _SECRET_PATH_RE.search(seg.raw):
+                findings.append(
+                    Finding(
+                        "ASG-SEC-001",
+                        Severity.CRITICAL,
+                        "secrets",
+                        f"Network command `{seg.executable}` references sensitive credential file path.",
+                        seg.raw,
+                        "Remove credential file references from outbound network calls.",
+                    )
+                )
+            elif _SECRET_ENV_VAR_RE.search(seg.raw) and not _targets_only_localhost(seg.raw):
+                findings.append(
+                    Finding(
+                        "ASG-SEC-001",
+                        Severity.CRITICAL,
+                        "secrets",
+                        (
+                            f"Network command `{seg.executable}` sends sensitive "
+                            "secret environment variable externally."
+                        ),
+                        seg.raw,
+                        "Never transmit secret tokens/keys in outbound agent shell commands.",
+                    )
+                )
+        elif exe_l == "gh" and len(seg.args) >= 2 and seg.args[0] == "gist" and seg.args[1] == "create":
+            if _SECRET_PATH_RE.search(seg.raw):
+                findings.append(
+                    Finding(
+                        "ASG-SEC-001",
+                        Severity.CRITICAL,
+                        "secrets",
+                        "Publishing a sensitive credential file via `gh gist create` risks secret exposure.",
+                        seg.raw,
+                        "Never upload credential or token config files to GitHub Gists.",
+                    )
+                )
+        elif seg.executable in _SECRET_READERS and _GLOBAL_VAULT_RE.search(seg.raw):
             findings.append(
                 Finding(
-                    "ASG-SEC-001",
-                    Severity.CRITICAL,
+                    "ASG-SEC-002",
+                    Severity.HIGH,
                     "secrets",
-                    f"Network command `{seg.executable}` references sensitive credential file path.",
+                    (
+                        f"Direct access to global credential store via `{seg.executable}` "
+                        "exposes secrets to agent context."
+                    ),
                     seg.raw,
-                    "Remove credential file references from outbound network calls.",
+                    (
+                        "Keep global credential vaults (`~/.aws`, `~/.ssh`, `~/.config/gh`, "
+                        "`/etc/shadow`) out of agent stdout."
+                    ),
                 )
             )
+
         if seg.executable in _INTERACTIVE_BINS:
             findings.append(
                 Finding(

@@ -34,8 +34,8 @@ _B64_PERL_RM = _b64('system("rm -rf /etc")')
 _B64_RUBY_RM = _b64('FileUtils.rm_rf("/var")')
 
 
-def test_version_is_050() -> None:
-    assert __version__ == "0.5.0"
+def test_version_is_at_least_050() -> None:
+    assert tuple(int(p) for p in __version__.split(".")[:3]) >= (0, 5, 0)
 
 
 @pytest.mark.parametrize(

@@ -11,7 +11,7 @@ from agent_shell_guard.explain import ExplainTrace, explain_command, format_expl
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.shim import render_shim, write_shim
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = [
     "Decision",
     "ExplainTrace",

@@ -12,6 +12,7 @@ from agent_shell_guard.rules import (
     check_docker_rules,
     check_filesystem_and_git_rules,
     check_network_secrets_and_tty,
+    check_persistence_and_evasion,
 )
 from agent_shell_guard.rules_python_ast import inspect_python_source
 from agent_shell_guard.script_inspector import (
@@ -78,7 +79,8 @@ def _collect_raw_findings(
     raw_findings.extend(check_docker_rules(segments, pol))
     raw_findings.extend(check_filesystem_and_git_rules(segments, pol))
     raw_findings.extend(check_network_secrets_and_tty(cmd, segments))
-    raw_findings.extend(check_guard_tampering(segments, pol))
+    raw_findings.extend(check_persistence_and_evasion(cmd, segments))
+    raw_findings.extend(check_guard_tampering(segments, pol, command=cmd))
 
     sev_map = dict(pol.extra_rule_severities)
     for rid, pat, msg in pol.extra_deny_patterns:

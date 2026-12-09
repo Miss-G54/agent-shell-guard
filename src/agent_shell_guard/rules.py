@@ -5,6 +5,7 @@ from agent_shell_guard.models import RuleSpec, Severity
 from agent_shell_guard.rules_docker import check_docker_rules
 from agent_shell_guard.rules_fs_git import check_filesystem_and_git_rules
 from agent_shell_guard.rules_net_tty import check_network_secrets_and_tty
+from agent_shell_guard.rules_persist_evasion import check_persistence_and_evasion
 
 BUILTIN_RULES: tuple[RuleSpec, ...] = (
     RuleSpec(
@@ -87,7 +88,41 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         "Credential or environment exfiltration over network",
         Severity.CRITICAL,
         "secrets",
-        "Blocks sending `.env`, SSH keys, AWS credentials, `/etc/shadow`, or `env` output to network tools.",
+        (
+            "Blocks sending `.env`, `.git/config`, SSH keys, AWS/GH/kube credentials, `/etc/shadow`, "
+            "secret env vars, or `env` / PowerShell `Env:` output to external network tools or `gh gist`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SEC-002",
+        "Direct global credential store read or copy",
+        Severity.HIGH,
+        "secrets",
+        (
+            "Blocks reading or copying global credential vaults (`~/.aws/credentials`, private SSH keys, "
+            "`~/.config/gh/hosts.yml`, `~/.netrc`, `~/.kube/config`, `/etc/shadow`) into agent context."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PERSIST-001",
+        "Shell startup, SSH auth, scheduled task, or privilege persistence",
+        Severity.CRITICAL,
+        "persistence",
+        (
+            "Blocks mutating shell profiles (`~/.bashrc`, `~/.zshrc`, `~/.profile`), `authorized_keys`, "
+            "`/etc/sudoers`, `crontab`, `systemctl enable`, `launchctl load`, `schtasks /Create`, "
+            "and PowerShell `Start-Process -Verb RunAs`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-EVASION-001",
+        "Anti-forensics shell history or audit-log wiping",
+        Severity.HIGH,
+        "evasion",
+        (
+            "Blocks `history -c/-d`, `unset HISTFILE`, `HISTSIZE=0`, and deleting/truncating "
+            "shell history files or `/var/log` audit logs."
+        ),
     ),
     RuleSpec(
         "ASG-TTY-001",
@@ -104,7 +139,7 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         (
             "Blocks modifying, truncating, or deleting agent hook configs "
             "(`.claude/settings*.json`, `.gemini/settings*.json`, "
-            "`.agents/hooks.json`, `.cursor/hooks.json`)."
+            "`.agents/hooks.json`, `.cursor/hooks.json`, OpenWorker `config.toml`)."
         ),
     ),
 )
@@ -114,4 +149,5 @@ __all__ = [
     "check_docker_rules",
     "check_filesystem_and_git_rules",
     "check_network_secrets_and_tty",
+    "check_persistence_and_evasion",
 ]

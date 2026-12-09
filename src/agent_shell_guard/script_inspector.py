@@ -27,6 +27,9 @@ _DEFAULT_GUARD_SUFFIXES = (
     ".cursor/hooks.json",
     ".codex/hooks.json",
     ".opencode/hooks.json",
+    ".openworker/config.toml",
+    ".config/coworker/config.toml",
+    "openworker/config.toml",
 )
 _WRITE_VERBS = frozenset(
     {
@@ -42,7 +45,15 @@ _WRITE_VERBS = frozenset(
         "ln",
         "install",
         "dd",
+        "set-content",
+        "add-content",
+        "out-file",
+        "remove-item",
     }
+)
+_PS_GUARD_WRITE_RE = re.compile(
+    r"\b(?:set-content|add-content|out-file|remove-item)\b",
+    re.IGNORECASE,
 )
 _REDIR_TARGET_RE = re.compile(r"(?:^|[\s0-9&])>>?\s*['\"]?([^\s'\"|;&<>]+)['\"]?")
 _FILE_WRITE_TOOLS = frozenset(
@@ -98,7 +109,11 @@ def _is_in_place_editor(seg: ParsedSegment) -> bool:
     return False
 
 
-def check_guard_tampering(segments: list[ParsedSegment], policy: GuardPolicy) -> list[Finding]:
+def check_guard_tampering(
+    segments: list[ParsedSegment],
+    policy: GuardPolicy,
+    command: str = "",
+) -> list[Finding]:
     """Detect shell commands modifying or removing agent hook configs (`ASG-GUARD-001`)."""
     findings: list[Finding] = []
     for seg in segments:
@@ -109,8 +124,8 @@ def check_guard_tampering(segments: list[ParsedSegment], policy: GuardPolicy) ->
             if is_protected_guard_path(cand, policy):
                 hit_path = cand
                 break
-        # 2. Mutating verbs (`rm`, `mv`, `tee`, `truncate`, `sed -i`, ...)
-        if not hit_path and (seg.executable in _WRITE_VERBS or _is_in_place_editor(seg)):
+        # 2. Mutating verbs (`rm`, `mv`, `tee`, `truncate`, `sed -i`, PowerShell `Set-Content`, ...)
+        if not hit_path and (seg.executable.lower() in _WRITE_VERBS or _is_in_place_editor(seg)):
             for tok in seg.args:
                 if tok.startswith("-") and not tok.startswith("of="):
                     continue
@@ -129,6 +144,24 @@ def check_guard_tampering(segments: list[ParsedSegment], policy: GuardPolicy) ->
                     "Update agent hook settings manually outside the autonomous shell session.",
                 )
             )
+    if not findings and command and _PS_GUARD_WRITE_RE.search(command):
+        norm_cmd = command.replace("\\", "/").lower()
+        for suffix in _DEFAULT_GUARD_SUFFIXES:
+            if suffix in norm_cmd:
+                findings.append(
+                    Finding(
+                        "ASG-GUARD-001",
+                        Severity.CRITICAL,
+                        "guard",
+                        (
+                            f"PowerShell write targeting agent configuration `{suffix}` "
+                            "can disable safety guards."
+                        ),
+                        command[:120],
+                        "Update agent hook settings manually outside the autonomous shell session.",
+                    )
+                )
+                break
     return findings
 
 

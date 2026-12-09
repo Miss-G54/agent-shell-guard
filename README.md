@@ -19,7 +19,7 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 - **Multi-agent hook formats (`PreToolUse` / `BeforeTool`) + `PATH` shim** — native stdin/stdout adapters for **Claude Code** (`--format claude`), **Gemini CLI** (`--format gemini`), **Cursor** (`--format cursor`), **Codex** (`--format codex`), and generic runners (`--format generic`), plus `agent-shell-guard shim` for executable `PATH` wrappers (`exit 126`).
 - **CI & script auditing** — export **JSON** or **SARIF 2.1.0**.
 
-## Built-in Rules (12)
+## Built-in Rules (15)
 
 | Rule ID | Severity | Category | What it catches |
 |---|---|---|---|
@@ -30,11 +30,14 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 | `ASG-FS-001` | `CRITICAL` | `filesystem` | Recursive `rm` (with POSIX path normalization catching `//`, `/./`, `/tmp/..`), bare/root `find -delete` / `find -exec` / `find \| xargs rm -rf`, `chmod`, and `chown` on `/` or core system roots |
 | `ASG-FS-002` | `CRITICAL` | `filesystem` | Raw block-device writes & formatting wipes (`dd of=/dev/*`, `mkfs*`, `wipefs`, `shred /dev/*`, inline writes to `/dev/sd*`/`/dev/nvme*`) |
 | `ASG-GIT-001` | `HIGH` | `git` | Force-push (`-f`/`-fu`/`--force`/`--force-with-lease` on `main`/`master`, `--mirror`, `+HEAD:refs/heads/main`) or remote delete (`:main`, `--delete main`) on `main`/`master`, `git reset --hard`, `git clean -fd/-fx`, `git branch -D main` (incl. `git -C`) |
-| `ASG-EXEC-001` | `CRITICAL` | `execution` | Destructive inline & `.py` scripts (`python -c` & `.py` via AST; `node`/`bun`/`perl`/`ruby -e` incl. recursive root deletion, `child_process`/`Bun.$`/subprocesses, reverse shells, string concat, and base64 `eval`) |
-| `ASG-NET-001` | `CRITICAL` | `network` | Multi-stage pipe-to-shell (`curl`/`wget` through `gunzip`/filters, `base64`/`base32 -d`, `xxd -r`, `rev`, `openssl enc -d`), `source <(curl ...)`, and `eval "$(curl ...)"` |
-| `ASG-SEC-001` | `CRITICAL` | `secrets` | Sending `.env`, SSH keys, AWS credentials, `/etc/shadow`, or `env`/`cat .env` output over `curl`/`wget`/`nc`/`scp` |
+| `ASG-EXEC-001` | `CRITICAL` | `execution` | Destructive inline & `.py` scripts (`python -c` & `.py` via AST; `node`/`bun`/`perl`/`ruby -e`), plus obfuscated PowerShell (`powershell`/`pwsh` `-EncodedCommand`/`-enc`/`-ec`) |
+| `ASG-NET-001` | `CRITICAL` | `network` | Multi-stage pipe-to-shell (`curl`/`wget` through `gunzip`/filters, `base64`/`base32 -d`, `xxd -r`, `rev`, `openssl enc -d`), `source <(curl ...)`, `eval "$(curl ...)"`, and PowerShell `IEX`/`Invoke-Expression` remote download-execute |
+| `ASG-SEC-001` | `CRITICAL` | `secrets` | Exfiltrating `.env`, `.git/config`, SSH keys, AWS/GH/kube/Docker credentials, `/etc/shadow`, secret env vars (`$GITHUB_TOKEN`, `$OPENAI_API_KEY`, ...), or `env` / PowerShell `Env:` output over `curl`/`wget`/`nc`/`scp`/`Invoke-WebRequest` or `gh gist create` (incl. `$(cat .env)` subshells; ignores `.env.example` & localhost) |
+| `ASG-SEC-002` | `HIGH` | `secrets` | Direct read/copy of global credential stores (`~/.aws/credentials`, private SSH keys, `~/.config/gh/hosts.yml`, `~/.netrc`, `~/.kube/config`, `/etc/shadow`) into agent context (excludes `*.pub` and `.env.example`) |
+| `ASG-PERSIST-001` | `CRITICAL` | `persistence` | Shell startup & privilege persistence: mutating `~/.bashrc`, `~/.zshrc`, `~/.profile`, `~/.ssh/authorized_keys`, `/etc/sudoers`, `crontab` (allows `crontab -l`), `systemctl enable`, `launchctl load`, `schtasks /Create`, and PowerShell `Start-Process -Verb RunAs` |
+| `ASG-EVASION-001` | `HIGH` | `evasion` | Anti-forensics & audit wiping: `history -c`/`-d`, `unset HISTFILE`, `HISTSIZE=0`, deleting/truncating `*_history` or `/var/log/auth.log` / `/var/log/audit/*` |
 | `ASG-TTY-001` | `WARN` | `tty` | Interactive editors/pagers (`vim`, `nano`, `less`, `top` without `-b`, `htop`, `watch`) |
-| `ASG-GUARD-001` | `CRITICAL` | `guard` | Modifying, truncating, renaming, or deleting agent hook/guard configs via shell, Python AST, or Node/Bun/Perl/Ruby `-e` (`.claude/settings*.json`, `.gemini/settings*.json`, `.agents/hooks.json`, `.cursor/hooks.json`, `.codex/hooks.json`, or custom `protected_paths`) |
+| `ASG-GUARD-001` | `CRITICAL` | `guard` | Modifying, truncating, renaming, or deleting agent hook/guard configs via POSIX shell, PowerShell (`Set-Content`/`Add-Content`), Python AST, or Node/Bun/Perl/Ruby `-e` (`.claude/settings*.json`, `.gemini/settings*.json`, `.agents/hooks.json`, `.cursor/hooks.json`, `.codex/hooks.json`, OpenWorker `config.toml`, or custom `protected_paths`) |
 
 ## Quickstart
 
