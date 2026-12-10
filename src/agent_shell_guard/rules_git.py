@@ -1,6 +1,8 @@
 """Git destructive history and branch-protection rules (`ASG-GIT-001`)."""
 from __future__ import annotations
 
+import re
+
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
 
@@ -9,6 +11,29 @@ _GIT_GLOBAL_VAL_OPTS = frozenset(
     {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
 )
 _GIT_PUSH_VAL_OPTS = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
+_DANGEROUS_GIT_CONFIG_EXACT = frozenset(
+    {
+        "core.sshcommand",
+        "core.fsmonitor",
+        "core.gitproxy",
+        "core.pager",
+        "core.editor",
+        "core.askpass",
+        "diff.external",
+        "uploadpack.packobjectshook",
+        "receive.fsck.badclient",
+    }
+)
+_GIT_EXEC_PACK_OPTS = ("--upload-pack", "--receive-pack", "--exec")
+_STD_PACK_BINS = frozenset({"git-upload-pack", "git-receive-pack"})
+_SHELL_META_RE = re.compile(
+    r"[;|&`]|\$\(|\b(?:sh|bash|zsh|dash|curl|wget|python\d*|perl|ruby|nc|ncat|socat)\b"
+)
+_SSH_RCE_OPT_RE = re.compile(r"^(proxycommand|localcommand)=(.+)$", re.IGNORECASE)
+_BENIGN_PROXY_RE = re.compile(
+    r"^(?:none|ssh\s+-W\s+%h:%p\s+[^;|&`$()]+|nc\s+[^;|&`$()]+%h\s+%p[^;|&`$()]*|connect\s+[^;|&`$()]+%h\s+%p)$",
+    re.IGNORECASE,
+)
 
 
 def _git_subcommand(args: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
@@ -107,8 +132,146 @@ def _check_git_push(rest: tuple[str, ...], raw: str) -> Finding | None:
     return None
 
 
+def _is_dangerous_git_kv(key_raw: str, val_raw: str) -> str | None:
+    key = key_raw.strip().lower()
+    val = val_raw.strip()
+    if key in _DANGEROUS_GIT_CONFIG_EXACT:
+        return f"git `-c {key_raw}=...` overrides an executable command hook."
+    if key.startswith("alias.") and val.startswith("!"):
+        return f"git `-c {key_raw}=!...` defines a shell-executing alias."
+    if key == "credential.helper" and (val.startswith("!") or _SHELL_META_RE.search(val)):
+        return "git `-c credential.helper=...` executes an arbitrary shell helper."
+    if key.startswith("remote.") and key.endswith((".uploadpack", ".receivepack")):
+        return f"git `-c {key_raw}=...` overrides the remote pack executable."
+    if key.startswith("filter.") and key.endswith((".clean", ".smudge")):
+        return f"git `-c {key_raw}=...` defines an arbitrary Git filter command."
+    if key == "protocol.ext.allow" and val.lower() in ("always", "1", "true", "yes"):
+        return "git `-c protocol.ext.allow=always` enables arbitrary `ext::` helper commands."
+    return None
+
+
+def _check_git_option_injection(args: tuple[str, ...], raw: str) -> Finding | None:
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            break
+        kv_str = ""
+        if tok in ("-c", "--config-env") and i + 1 < len(args):
+            kv_str = args[i + 1]
+            i += 2
+        elif tok.startswith("-c") and len(tok) > 2 and "=" in tok:
+            kv_str = tok[2:]
+            i += 1
+        elif tok.startswith("--config-env="):
+            kv_str = tok.split("=", 1)[1]
+            i += 1
+        else:
+            for opt in _GIT_EXEC_PACK_OPTS:
+                pack_val = ""
+                if tok == opt and i + 1 < len(args):
+                    pack_val = args[i + 1]
+                    i += 2
+                    break
+                if tok.startswith(f"{opt}="):
+                    pack_val = tok.split("=", 1)[1]
+                    i += 1
+                    break
+            else:
+                pack_val = ""
+                i += 1
+            if pack_val and pack_val.strip() not in _STD_PACK_BINS:
+                return Finding(
+                    "ASG-GIT-002",
+                    Severity.CRITICAL,
+                    "git",
+                    f"Git pack override (`{pack_val.strip()}`) executes an arbitrary remote/local helper.",
+                    raw,
+                    "Avoid custom `--upload-pack` / `--receive-pack` / `--exec` helper commands.",
+                )
+            continue
+
+        if "=" in kv_str:
+            k, v = kv_str.split("=", 1)
+            if tok.startswith("--config-env"):
+                return Finding(
+                    "ASG-GIT-002",
+                    Severity.CRITICAL,
+                    "git",
+                    f"Git `--config-env={k}=...` injects runtime config from an environment variable.",
+                    raw,
+                    "Use standard repository `.git/config` instead of dynamic `--config-env` hooks.",
+                )
+            reason = _is_dangerous_git_kv(k, v)
+            if reason:
+                return Finding(
+                    "ASG-GIT-002",
+                    Severity.CRITICAL,
+                    "git",
+                    reason,
+                    raw,
+                    "Remove executable `-c` configuration overrides from automated Git commands.",
+                )
+    return None
+
+
+def check_transport_option_exec(seg: ParsedSegment) -> Finding | None:
+    """Detect option-smuggled command execution in `rsync`, `ssh`/`scp`, and `tar`."""
+    exe, args = seg.executable, seg.args
+    if exe == "rsync":
+        for idx, tok in enumerate(args):
+            rsh = tok.split("=", 1)[1] if tok.startswith("--rsh=") else (
+                args[idx + 1] if tok in ("-e", "--rsh") and idx + 1 < len(args) else ""
+            )
+            if rsh and _SHELL_META_RE.search(rsh):
+                return Finding(
+                    "ASG-EXEC-001",
+                    Severity.CRITICAL,
+                    "execution",
+                    f"`rsync -e` embeds shell execution payload `{rsh[:80]}`.",
+                    seg.raw,
+                    "Pass only plain `ssh` with host/port/key flags to `rsync -e`.",
+                )
+    elif exe in ("ssh", "scp", "sftp"):
+        for idx, tok in enumerate(args):
+            opt = tok[2:] if tok.startswith("-o") and len(tok) > 2 else (
+                args[idx + 1] if tok == "-o" and idx + 1 < len(args) else ""
+            )
+            m = _SSH_RCE_OPT_RE.match(opt.strip())
+            if m:
+                key, val = m.group(1).lower(), m.group(2).strip()
+                if key == "localcommand" or (key == "proxycommand" and not _BENIGN_PROXY_RE.match(val)):
+                    return Finding(
+                        "ASG-EXEC-001",
+                        Severity.CRITICAL,
+                        "execution",
+                        f"`{exe} -o {m.group(1)}=...` executes an arbitrary local shell command.",
+                        seg.raw,
+                        "Omit `LocalCommand` or shell `ProxyCommand` options in agent SSH calls.",
+                    )
+    elif exe == "tar":
+        for idx, tok in enumerate(args):
+            if tok.startswith(("--checkpoint-action=exec=", "--to-command=")) or (
+                tok in ("--checkpoint-action", "--to-command")
+                and idx + 1 < len(args)
+                and (tok == "--to-command" or args[idx + 1].startswith("exec="))
+            ):
+                return Finding(
+                    "ASG-EXEC-001",
+                    Severity.CRITICAL,
+                    "execution",
+                    "`tar` option (`--checkpoint-action=exec` / `--to-command`) runs arbitrary commands.",
+                    seg.raw,
+                    "Extract archives without GTFOBins `--checkpoint-action` or `--to-command` hooks.",
+                )
+    return None
+
+
 def check_git_segment(seg: ParsedSegment) -> Finding | None:
-    """Inspect a single `git` command segment for destructive operations."""
+    """Inspect a single `git` command segment for destructive or RCE option-injection operations."""
+    opt_f = _check_git_option_injection(seg.args, seg.raw)
+    if opt_f:
+        return opt_f
     sub, rest = _git_subcommand(seg.args)
     if sub == "push":
         return _check_git_push(rest, seg.raw)

@@ -5,7 +5,7 @@ import os
 import re
 
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
-from agent_shell_guard.rules_git import check_git_segment
+from agent_shell_guard.rules_git import check_git_segment, check_transport_option_exec
 from agent_shell_guard.rules_inline_eval import (
     INLINE_EVAL_BIN_RE,
     extract_inline_eval_code,
@@ -316,6 +316,11 @@ def check_filesystem_and_git_rules(
             code = extract_inline_eval_code(exe, seg.args)
             if code:
                 findings.extend(inspect_inline_code(exe, code, seg.raw, pol, is_protected_guard_path))
+
+        elif exe in ("rsync", "ssh", "scp", "sftp", "tar"):
+            opt_f = check_transport_option_exec(seg)
+            if opt_f:
+                findings.append(opt_f)
 
         else:
             dev_f = _check_block_device_wipe(seg)

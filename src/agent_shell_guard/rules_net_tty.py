@@ -1,7 +1,10 @@
 """Network pipe-to-shell, secret exfiltration, credential vault, and headless TTY hang rules."""
 from __future__ import annotations
 
+import os
+import posixpath
 import re
+from urllib.parse import urlparse
 
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
@@ -199,8 +202,116 @@ def _check_pipe_chains(segments: list[ParsedSegment]) -> list[Finding]:
     return findings
 
 
+def _extract_downloaded_targets(seg: ParsedSegment) -> list[str]:
+    """Return local file paths downloaded from non-localhost URLs in a fetch segment."""
+    exe_l = seg.executable.lower()
+    if exe_l not in ("curl", "wget", "iwr", "invoke-webrequest"):
+        return []
+    urls = _ANY_URL_RE.findall(seg.raw)
+    if not urls or all(_LOCALHOST_URL_RE.match(u) for u in urls):
+        return []
+    out_flags = (
+        ("-o", "--output")
+        if exe_l == "curl"
+        else (("-O", "--output-document") if exe_l == "wget" else ("-outfile",))
+    )
+    short_out_ch = "o" if exe_l == "curl" else ("O" if exe_l == "wget" else "")
+    paths: list[str] = []
+    remote_name = False
+    args = seg.args
+    i = 0
+    while i < len(args):
+        tok, tok_l = args[i], args[i].lower()
+        if (tok in out_flags or tok_l in out_flags) and i + 1 < len(args):
+            paths.append(args[i + 1])
+            i += 2
+            continue
+        if any(tok_l.startswith(f"{fl}=") for fl in out_flags):
+            paths.append(tok.split("=", 1)[1])
+            i += 1
+            continue
+        if short_out_ch and tok.startswith("-") and not tok.startswith("--") and short_out_ch in tok[1:]:
+            after = tok[1 + tok[1:].index(short_out_ch) + 1 :]
+            if after:
+                paths.append(after)
+            elif i + 1 < len(args):
+                paths.append(args[i + 1])
+                i += 2
+                continue
+        if exe_l == "curl" and (
+            tok == "--remote-name" or (tok.startswith("-") and not tok.startswith("--") and "O" in tok[1:])
+        ):
+            remote_name = True
+        i += 1
+    if not paths and (remote_name or exe_l == "wget"):
+        for u in (x for x in urls if not _LOCALHOST_URL_RE.match(x)):
+            if bname := posixpath.basename(urlparse(u).path):
+                paths.append(bname)
+    return [p for p in paths if p and p not in ("-", "/dev/null")]
+
+
+def _norm_exec_candidate(raw: str) -> tuple[str, str]:
+    cleaned = raw.strip().strip("'\"").replace("\\", "/")
+    norm = posixpath.normpath(cleaned) if cleaned else ""
+    return norm, os.path.basename(norm)
+
+
+def _check_staged_fetch_exec(segments: list[ParsedSegment]) -> list[Finding]:
+    """Detect staged download-then-execute chains (`curl -o p.sh ... && bash p.sh` / `chmod +x && ./p`)."""
+    findings: list[Finding] = []
+    downloaded_exact: set[str] = set()
+    downloaded_names: set[str] = set()
+    for seg in segments:
+        if seg.prev_sep == "|":
+            continue
+        dl_paths = _extract_downloaded_targets(seg)
+        if dl_paths:
+            for p in dl_paths:
+                norm, bname = _norm_exec_candidate(p)
+                if norm:
+                    downloaded_exact.add(norm)
+                if bname and len(bname) >= 3:
+                    downloaded_names.add(bname)
+            continue
+        if not downloaded_exact and not downloaded_names:
+            continue
+
+        direct_tok = seg.tokens[0] if seg.tokens else seg.executable
+        d_norm, d_base = _norm_exec_candidate(direct_tok)
+        executed = (d_norm in downloaded_exact) or (
+            ("./" in direct_tok or "/" in direct_tok) and d_base in downloaded_names
+        )
+        interp = _is_shell_interpreter(seg.executable) or seg.executable in (
+            "source",
+            ".",
+            "pwsh",
+            "powershell",
+        )
+        if not executed and interp:
+            for tok in seg.args:
+                if tok.startswith("-"):
+                    continue
+                t_norm, t_base = _norm_exec_candidate(tok)
+                if t_norm in downloaded_exact or (t_base and t_base in downloaded_names):
+                    executed = True
+                    break
+        if executed:
+            findings.append(
+                Finding(
+                    "ASG-NET-002",
+                    Severity.CRITICAL,
+                    "network",
+                    f"Staged download-and-execute runs downloaded remote file via `{seg.executable}`.",
+                    seg.raw,
+                    "Inspect and verify downloaded artifacts manually before executing them.",
+                )
+            )
+    return findings
+
+
 def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -> list[Finding]:
     findings = _check_pipe_chains(segments)
+    findings.extend(_check_staged_fetch_exec(segments))
     top = [s for s in segments if not s.is_subshell]
     sub_has_net_client = any(s.is_subshell and s.executable in _NET_CLIENTS for s in segments)
     sub_has_secret_src = any(

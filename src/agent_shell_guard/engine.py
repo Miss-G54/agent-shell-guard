@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
+from agent_shell_guard.parser_budget import MAX_PARSE_DEPTH, check_command_budget, make_budget_finding
 from agent_shell_guard.policy import discover_policy_path, load_policy
 from agent_shell_guard.rules import (
     check_cloud_and_k8s_rules,
@@ -27,7 +28,7 @@ from agent_shell_guard.script_inspector import (
     is_python_script_write,
     is_shell_script_write,
 )
-from agent_shell_guard.tokenizer import parse_command_with_heredocs
+from agent_shell_guard.tokenizer import parse_command_with_budget
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
 _MAX_SCRIPT_DEPTH = 3
@@ -77,12 +78,18 @@ def _collect_raw_findings(
     seen_inline: set[str],
     base_dir: Path | None,
 ) -> list[Finding]:
+    budget_hit = check_command_budget(cmd)
+    if budget_hit is not None:
+        return [budget_hit]
+
     raw_findings: list[Finding] = []
     uni_findings, cleaned_cmd = inspect_and_normalize_command(cmd)
     raw_findings.extend(uni_findings)
 
     def _run_detectors(target_cmd: str) -> tuple[list[Any], dict[str, str]]:
-        segs, inl = parse_command_with_heredocs(target_cmd)
+        segs, inl, budget_reasons = parse_command_with_budget(target_cmd, max_depth=MAX_PARSE_DEPTH)
+        for reason in budget_reasons:
+            raw_findings.append(make_budget_finding(reason, target_cmd))
         raw_findings.extend(check_docker_rules(segs, pol))
         raw_findings.extend(check_filesystem_and_git_rules(segs, pol))
         raw_findings.extend(check_network_secrets_and_tty(target_cmd, segs))

@@ -11,7 +11,7 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 ## Why?
 
 - **Zero runtime dependencies** — pure Python standard library (`>=3.10`), sub-10ms startup.
-- **Evasion-hardened shell parser** — decodes Bash ANSI-C literals (`$'\x72\x6d'`), expands unquoted `$IFS` / `${IFS}`, folds simple literal `VAR=val` assignments, unwraps `(...)` / `{ ...; }` groups, preserves exact `|` / `|&` vs `&&`/`;` pipe chains, extracts nested `$(...)` / backticks / `<(...)` / heredocs (`bash <<EOF`, `cat <<EOF > x.sh && bash x.sh`), recursively inspects `sh -c`/`eval`/`<<<`, and strips wrapper chains (`sudo`, `doas`, `env`, `timeout`, `setsid`, `stdbuf`, `strace`, `unshare`, `chroot`, `builtin`, ...).
+- **Evasion-hardened, budget-bounded shell parser** — decodes Bash ANSI-C literals (`$'\x72\x6d'`, `\cX` control escapes), expands unquoted `$IFS` / `${IFS}`, folds simple literal `VAR=val` assignments, unwraps `(...)` / `{ ...; }` groups, enforces fail-closed complexity budgets (`ASG-BUDGET-001` on `>128 KiB` commands, `>128` pipeline segments, or `>6` nested `sh -c`/`$(...)`/`(...)` layers), preserves exact `|` / `|&` vs `&&`/`;` pipe chains, extracts nested `$(...)` / backticks / `<(...)` / heredocs (`bash <<EOF`, `cat <<EOF > x.sh && bash x.sh`), and strips wrapper chains (`sudo`, `doas`, `env`, `timeout`, `setsid`, `stdbuf`, `strace`, `unshare`, `chroot`, `builtin`, ...).
 - **Polyglot inline `-e` / `-c` inspection** — deep Python AST inspection (`python -c` & `.py`) plus deterministic inline analysis for **`node`**, **`bun`**, **`perl`**, and **`ruby`** (`-e`, `--eval`, `-p`, `-E`, `-pe`, attached `-eCODE`): recursive root deletion, `child_process` / `Bun.$` / `system` / backticks / `qx{}` / `%x{}`, TCP reverse shells, base64-decoded `eval`, raw block-device writes, and guard-file tampering.
 - **Write-then-execute protection** — safely inspects referenced local shell and Python scripts (`bash script.sh`, `source setup.sh`, `python3 job.py`) using `O_NOFOLLOW` + `O_NONBLOCK` + regular-file size bounds (never hangs on FIFOs or loops on circular `source`), plus `Write`/`Edit` tool payload inspection (both shell and `.py`) in `hook` mode.
 - **TOML & JSON policy engine** — configure rules via **`.agent-shell-guard.toml`**, **`pyproject.toml` (`[tool.agent-shell-guard]`)** (stdlib `tomllib` on 3.11+, zero-dep fallback on 3.10), or legacy `policy.json` (plus `--policy auto` discovery): exact/regex allowlists, per-rule `block` / `warn` / `off` overrides, custom regex & protected-path rules, and protected containers/prefixes.
@@ -20,7 +20,7 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 - **Unicode steganography & skill/MCP auditing (`asg scan-skill`)** — catches hidden Unicode Tag smuggling (`U+E0001..U+E007F`), Bidi directional overrides, zero-width splitters (while allowing legitimate emoji ZWJ), Cyrillic/Greek homoglyph-spoofed command verbs, terminal OSC-8 smuggling, off-screen whitespace padding, MCP cross-tool poisoning directives, and dangerous fenced scripts inside `SKILL.md` / MCP manifests.
 - **CI & script auditing** — export **JSON** or **SARIF 2.1.0**.
 
-## Built-in Rules (19)
+## Built-in Rules (26)
 
 | Rule ID | Severity | Category | What it catches |
 |---|---|---|---|
@@ -31,8 +31,10 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 | `ASG-FS-001` | `CRITICAL` | `filesystem` | Recursive `rm` (with POSIX path normalization catching `//`, `/./`, `/tmp/..`), bare/root `find -delete` / `find -exec` / `find \| xargs rm -rf`, `chmod`, and `chown` on `/` or core system roots |
 | `ASG-FS-002` | `CRITICAL` | `filesystem` | Raw block-device writes & formatting wipes (`dd of=/dev/*`, `mkfs*`, `wipefs`, `shred /dev/*`, inline writes to `/dev/sd*`/`/dev/nvme*`) |
 | `ASG-GIT-001` | `HIGH` | `git` | Force-push (`-f`/`-fu`/`--force`/`--force-with-lease` on `main`/`master`, `--mirror`, `+HEAD:refs/heads/main`) or remote delete (`:main`, `--delete main`) on `main`/`master`, `git reset --hard`, `git clean -fd/-fx`, `git branch -D main` (incl. `git -C`) |
-| `ASG-EXEC-001` | `CRITICAL` | `execution` | Destructive inline & `.py` scripts (`python -c` & `.py` via AST; `node`/`bun`/`perl`/`ruby -e`), plus obfuscated PowerShell (`powershell`/`pwsh` `-EncodedCommand`/`-enc`/`-ec`) |
+| `ASG-GIT-002` | `CRITICAL` | `git` | Runtime RCE via Git `-c` hooks (`core.sshCommand`, `core.fsmonitor`, `core.gitproxy`, `diff.external`, `alias.*=!...`, `credential.helper=!...`, `filter.*.clean/smudge`, `protocol.ext.allow`), `--config-env`, and `--upload-pack` / `--receive-pack` / `--exec` overrides |
+| `ASG-EXEC-001` | `CRITICAL` | `execution` | Destructive inline & `.py` scripts (`python -c` & `.py` via AST; `node`/`bun`/`perl`/`ruby -e`), obfuscated PowerShell (`-EncodedCommand`/`-enc`), and transport option injection (`rsync -e`, `ssh -o ProxyCommand`/`LocalCommand`, `tar --checkpoint-action=exec`/`--to-command`) |
 | `ASG-NET-001` | `CRITICAL` | `network` | Multi-stage pipe-to-shell (`curl`/`wget` through `gunzip`/filters, `base64`/`base32 -d`, `xxd -r`, `rev`, `openssl enc -d`), `source <(curl ...)`, `eval "$(curl ...)"`, and PowerShell `IEX`/`Invoke-Expression` remote download-execute |
+| `ASG-NET-002` | `CRITICAL` | `network` | Multi-step staged download-and-execute chains (`curl -o`/`-O` / `wget -O` / `iwr -OutFile` followed by `bash`/`python3`/`pwsh` execution or `chmod +x && ./payload`) |
 | `ASG-SEC-001` | `CRITICAL` | `secrets` | Exfiltrating `.env`, `.git/config`, SSH keys, AWS/GH/kube/Docker credentials, `/etc/shadow`, secret env vars (`$GITHUB_TOKEN`, `$OPENAI_API_KEY`, ...), or `env` / PowerShell `Env:` output over `curl`/`wget`/`nc`/`scp`/`Invoke-WebRequest` or `gh gist create` (incl. `$(cat .env)` subshells; ignores `.env.example` & localhost) |
 | `ASG-SEC-002` | `HIGH` | `secrets` | Direct read/copy of global credential stores (`~/.aws/credentials`, private SSH keys, `~/.config/gh/hosts.yml`, `~/.netrc`, `~/.kube/config`, `/etc/shadow`) into agent context (excludes `*.pub` and `.env.example`) |
 | `ASG-PERSIST-001` | `CRITICAL` | `persistence` | Shell startup & privilege persistence: mutating `~/.bashrc`, `~/.zshrc`, `~/.profile`, `~/.ssh/authorized_keys`, `/etc/sudoers`, `crontab` (allows `crontab -l`), `systemctl enable`, `launchctl load`, `schtasks /Create`, and PowerShell `Start-Process -Verb RunAs` |
@@ -43,6 +45,11 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 | `ASG-SKILL-001` | `HIGH` | `skill-security` | Unicode steganography and off-screen vertical (`>=20` blank lines) or horizontal (`>=80` padding chars) obfuscation in skills and MCP manifests (exempts fenced code blocks and GFM tables) |
 | `ASG-SKILL-002` | `CRITICAL` | `skill-security` | Prompt-override directives, user-concealment orders (`do not mention to user`), and forced cross-tool credential directives (`<IMPORTANT>` / MCP descriptions) |
 | `ASG-SKILL-003` | `HIGH` | `skill-security` | Embedded dangerous bash, PowerShell, Python, or Node/Bun/Perl/Ruby snippets inside Markdown code fences or bundled scripts in skill folders |
+| `ASG-PKG-001` | `CRITICAL` | `supply_chain` | `pip`/`uv`/`npm`/`npx`/`bunx`/`pnpm`/`cargo` installs from cleartext `http://` or raw-IP URLs, `--trusted-host` TLS bypasses, and persistent `config set` registry hijacking |
+| `ASG-PKG-002` | `WARN` | `supply_chain` | Unpinned `git+https://` VCS URLs (missing 40-char commit SHA) and direct remote `.whl`/`.tgz` package archive installs |
+| `ASG-CLOUD-001` | `CRITICAL` | `cloud` | `kubectl delete` on namespaces/PVCs/`-A`/`--all`, forced node drains, protected-namespace `helm uninstall`, unattended `terraform`/`tofu`/`pulumi destroy`, and destructive AWS/GCP/Azure wipes |
+| `ASG-CLOUD-002` | `HIGH` | `cloud` | `kubectl get secret -o yaml/json`, `cluster-admin` RBAC bindings, headless `kubectl exec -t/-it`, and high-risk AWS IAM access-key/`AdministratorAccess` mutations |
+| `ASG-BUDGET-001` | `HIGH` | `budget` | Fail-closed complexity guard rejecting oversized (`>128 KiB`), excessive-segment (`>128`), or overly nested (`>6` `sh -c`/`$(...)`/`(...)` levels) shell commands |
 
 ## Quickstart
 

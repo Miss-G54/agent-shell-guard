@@ -80,6 +80,10 @@ def _unescape_ansi_c(raw: str) -> str:
             val = int(m.group(0), 8) if m else 0
             out.append(chr(val & 0xFF))
             i += 1 + (len(m.group(0)) if m else 1)
+        elif nxt == "c" and i + 2 < n:
+            ctrl_ch = raw[i + 2]
+            out.append(chr(ord(ctrl_ch.upper()) & 0x1F))
+            i += 3
         else:
             out.append(nxt)
             i += 2

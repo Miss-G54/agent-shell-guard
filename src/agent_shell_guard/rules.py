@@ -66,6 +66,17 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         ),
     ),
     RuleSpec(
+        "ASG-GIT-002",
+        "Git runtime option or hook command injection",
+        Severity.CRITICAL,
+        "git",
+        (
+            "Blocks `git -c` executable hooks (`core.sshCommand`, `core.fsmonitor`, `diff.external`, "
+            "`alias.*=!...`, `credential.helper=!...`, `filter.*.clean/smudge`) "
+            "and `--upload-pack` overrides."
+        ),
+    ),
+    RuleSpec(
         "ASG-EXEC-001",
         "Destructive inline interpreter one-liner",
         Severity.CRITICAL,
@@ -83,6 +94,16 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         (
             "Blocks piping `curl`/`wget`/`base64 -d` into shells, "
             "`source <(curl ...)`, and `eval \"$(curl ...)\"`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-NET-002",
+        "Staged remote download-and-execute chain",
+        Severity.CRITICAL,
+        "network",
+        (
+            "Blocks multi-step `curl`/`wget`/`iwr` downloads followed by interpreter or direct execution "
+            "(`&& bash /tmp/x.sh`, `&& chmod +x x.sh && ./x.sh`)."
         ),
     ),
     RuleSpec(
@@ -220,6 +241,16 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         (
             "Blocks `kubectl get secret -o yaml/json`, `cluster-admin` bindings, "
             "headless `kubectl exec -t/-it`, and high-risk AWS IAM key/AdministratorAccess mutations."
+        ),
+    ),
+    RuleSpec(
+        "ASG-BUDGET-001",
+        "Fail-closed parser budget or complexity limit exceeded",
+        Severity.HIGH,
+        "budget",
+        (
+            "Blocks oversized (>128 KiB), ultra-long (>128 segments), or deeply nested (>6 levels) shell "
+            "commands that could bypass rule inspection or trigger parser exhaustion."
         ),
     ),
 )

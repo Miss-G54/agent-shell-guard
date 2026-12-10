@@ -9,8 +9,8 @@ from agent_shell_guard.models import Decision, Severity
 from agent_shell_guard.rules import BUILTIN_RULES
 
 
-def test_version_is_090() -> None:
-    assert __version__ == "0.9.0"
+def test_version_is_at_least_090() -> None:
+    assert tuple(int(p) for p in __version__.split(".")) >= (0, 9, 0)
 
 
 def test_cloud_rules_registered_in_catalog() -> None:
