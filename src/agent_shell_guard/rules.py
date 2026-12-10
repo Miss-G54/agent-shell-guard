@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from agent_shell_guard.models import RuleSpec, Severity
+from agent_shell_guard.rules_cloud import check_cloud_and_k8s_rules
 from agent_shell_guard.rules_docker import check_docker_rules
 from agent_shell_guard.rules_fs_git import check_filesystem_and_git_rules
 from agent_shell_guard.rules_net_tty import check_network_secrets_and_tty
@@ -200,10 +201,32 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "remote `.whl`/`.tgz` installs."
         ),
     ),
+    RuleSpec(
+        "ASG-CLOUD-001",
+        "Destructive Kubernetes, IaC, or cloud resource wipe",
+        Severity.CRITICAL,
+        "cloud",
+        (
+            "Blocks `kubectl delete` on namespaces/PVCs/`-A`/`--all`, forced node drains, "
+            "protected-namespace `helm uninstall`, unattended `terraform`/`tofu`/`pulumi destroy`, "
+            "and destructive AWS/GCP/Azure wipes."
+        ),
+    ),
+    RuleSpec(
+        "ASG-CLOUD-002",
+        "Kubernetes secret dump, RBAC escalation, TTY exec hang, or IAM escalation",
+        Severity.HIGH,
+        "cloud",
+        (
+            "Blocks `kubectl get secret -o yaml/json`, `cluster-admin` bindings, "
+            "headless `kubectl exec -t/-it`, and high-risk AWS IAM key/AdministratorAccess mutations."
+        ),
+    ),
 )
 
 __all__ = [
     "BUILTIN_RULES",
+    "check_cloud_and_k8s_rules",
     "check_docker_rules",
     "check_filesystem_and_git_rules",
     "check_network_secrets_and_tty",
