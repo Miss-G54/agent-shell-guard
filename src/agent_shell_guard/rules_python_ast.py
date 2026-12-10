@@ -42,7 +42,8 @@ ROOT_PERM_TARGETS = frozenset({"/", "/*", "/etc", "/usr", "/var", "/bin", "/sbin
 SHELL_DANGER_SNIPPET_RE = re.compile(
     r"(?:rm\s+-[a-zA-Z]*r[a-zA-Z]*\s+(?:/+|/\*|~|\$HOME)(?:$|[\s;|&'\"])"
     r"|docker\s+(?:system|container|volume)\s+prune"
-    r"|docker\s+(?:rm|stop|kill)\b.*docker\s+ps|\bmkfs(?:\.\w+)?\b|\bwipefs\b|\bdd\b[^\n]*of=/dev/)"
+    r"|docker\s+(?:rm|stop|kill)\b.*docker\s+ps|\bmkfs(?:\.\w+)?\b|\bwipefs\b|\bdd\b[^\n]*of=/dev/"
+    r"|\b(?:curl|wget)\b[^\n]*\|\s*(?:sh|bash|zsh|dash)\b)"
 )
 INLINE_DESTRUCTIVE_RE = re.compile(
     r"(?:shutil\.rmtree\s*\(\s*['\"](?:/|/\*|/etc|/usr|/var|/home|~)['\"]"

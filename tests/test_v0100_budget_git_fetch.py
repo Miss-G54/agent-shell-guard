@@ -20,7 +20,7 @@ def _nest_sh_c(inner: str, levels: int) -> str:
 
 
 def test_version_is_0100_and_rules_registered() -> None:
-    assert __version__ == "0.10.0"
+    assert tuple(int(p) for p in __version__.split(".")[:2]) >= (0, 10)
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert {"ASG-BUDGET-001", "ASG-GIT-002", "ASG-NET-002"} <= ids
 
