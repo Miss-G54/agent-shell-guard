@@ -12,6 +12,7 @@ from agent_shell_guard.rules import (
     check_docker_rules,
     check_filesystem_and_git_rules,
     check_network_secrets_and_tty,
+    check_package_supply_chain,
     check_persistence_and_evasion,
 )
 from agent_shell_guard.rules_python_ast import inspect_python_source
@@ -85,6 +86,7 @@ def _collect_raw_findings(
         raw_findings.extend(check_filesystem_and_git_rules(segs, pol))
         raw_findings.extend(check_network_secrets_and_tty(target_cmd, segs))
         raw_findings.extend(check_persistence_and_evasion(target_cmd, segs))
+        raw_findings.extend(check_package_supply_chain(segs))
         raw_findings.extend(check_guard_tampering(segs, pol, command=target_cmd))
         return segs, inl
 

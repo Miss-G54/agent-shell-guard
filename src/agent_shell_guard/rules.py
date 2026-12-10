@@ -6,6 +6,7 @@ from agent_shell_guard.rules_docker import check_docker_rules
 from agent_shell_guard.rules_fs_git import check_filesystem_and_git_rules
 from agent_shell_guard.rules_net_tty import check_network_secrets_and_tty
 from agent_shell_guard.rules_persist_evasion import check_persistence_and_evasion
+from agent_shell_guard.rules_pkg import check_package_supply_chain
 
 BUILTIN_RULES: tuple[RuleSpec, ...] = (
     RuleSpec(
@@ -179,6 +180,26 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         "skill-security",
         "Audits fenced Markdown code blocks and bundled scripts inside skill folders.",
     ),
+    RuleSpec(
+        "ASG-PKG-001",
+        "Insecure package-manager install or registry hijack",
+        Severity.CRITICAL,
+        "supply_chain",
+        (
+            "Blocks pip/uv/npm/npx/bunx/pnpm/cargo installs from cleartext http:// or raw-IP URLs, "
+            "`--trusted-host` TLS bypasses, and persistent `config set` registry hijacking."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PKG-002",
+        "Unpinned remote VCS or direct archive package install",
+        Severity.WARN,
+        "supply_chain",
+        (
+            "Flags unpinned `git+https://` (missing 40-char commit SHA) and direct "
+            "remote `.whl`/`.tgz` installs."
+        ),
+    ),
 )
 
 __all__ = [
@@ -186,5 +207,6 @@ __all__ = [
     "check_docker_rules",
     "check_filesystem_and_git_rules",
     "check_network_secrets_and_tty",
+    "check_package_supply_chain",
     "check_persistence_and_evasion",
 ]
