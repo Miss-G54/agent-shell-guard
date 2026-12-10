@@ -203,6 +203,13 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         "Audits fenced Markdown code blocks and bundled scripts inside skill folders.",
     ),
     RuleSpec(
+        "ASG-SKILL-004",
+        "Symlink escape or symlink loop inside skill bundle",
+        Severity.HIGH,
+        "skill-security",
+        "Detects symlinks pointing outside the skill root or forming cyclic loops without following escapes.",
+    ),
+    RuleSpec(
         "ASG-PKG-001",
         "Insecure package-manager install or registry hijack",
         Severity.CRITICAL,

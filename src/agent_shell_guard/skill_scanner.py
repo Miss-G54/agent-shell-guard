@@ -11,6 +11,7 @@ from agent_shell_guard.models import Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_python_ast import inspect_python_source
 from agent_shell_guard.script_inspector import is_protected_guard_path
+from agent_shell_guard.symlink_guard import inspect_symlink_entry
 from agent_shell_guard.unicode_guard import scan_unicode_anomalies
 
 _SKIP_DIRS: frozenset[str] = frozenset(
@@ -407,13 +408,31 @@ def scan_skill_path(target: str | Path, policy: GuardPolicy | None = None) -> Gu
         raise FileNotFoundError(f"Skill target not found: {target}")
 
     files: list[Path] = []
+    raw_findings: list[Finding] = []
     if root.is_file():
         files.append(root)
     else:
         for dp, dns, fns in os.walk(root):
-            dns[:] = sorted(d for d in dns if d not in _SKIP_DIRS)
+            kept_dirs: list[str] = []
+            for d in sorted(dns):
+                if d in _SKIP_DIRS:
+                    continue
+                d_path = Path(dp) / d
+                if os.path.islink(d_path):
+                    sym_finding = inspect_symlink_entry(d_path, root, str(d_path.relative_to(root)))
+                    if sym_finding is not None:
+                        raw_findings.append(sym_finding)
+                    continue
+                kept_dirs.append(d)
+            dns[:] = kept_dirs
+
             for fn in sorted(fns):
                 fp = Path(dp) / fn
+                if os.path.islink(fp):
+                    sym_finding = inspect_symlink_entry(fp, root, str(fp.relative_to(root)))
+                    if sym_finding is not None:
+                        raw_findings.append(sym_finding)
+                        continue
                 if fp.suffix.lower() in _SCANNABLE_EXTS:
                     files.append(fp)
                     if len(files) >= _MAX_SKILL_FILES:
@@ -421,7 +440,6 @@ def scan_skill_path(target: str | Path, policy: GuardPolicy | None = None) -> Gu
             if len(files) >= _MAX_SKILL_FILES:
                 break
 
-    raw_findings: list[Finding] = []
     for fp in files:
         rel = fp.name if root.is_file() else str(fp.relative_to(root))
         raw_findings.extend(_scan_single_file(fp, rel, pol))
