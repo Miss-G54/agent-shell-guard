@@ -19,9 +19,28 @@ _DANGEROUS_GIT_CONFIG_EXACT = frozenset(
         "core.pager",
         "core.editor",
         "core.askpass",
+        "core.hookspath",
+        "core.alternaterefscommand",
         "diff.external",
         "uploadpack.packobjectshook",
         "receive.fsck.badclient",
+    }
+)
+_GIT_CONFIG_VAL_OPTS = frozenset({"-f", "--file", "--blob", "--type"})
+_GIT_CONFIG_READONLY_FLAGS = frozenset(
+    {
+        "--get",
+        "--get-all",
+        "--get-regexp",
+        "--get-urlmatch",
+        "-l",
+        "--list",
+        "--unset",
+        "--unset-all",
+        "--remove-section",
+        "--rename-section",
+        "-e",
+        "--edit",
     }
 )
 _GIT_EXEC_PACK_OPTS = ("--upload-pack", "--receive-pack", "--exec")
@@ -132,22 +151,61 @@ def _check_git_push(rest: tuple[str, ...], raw: str) -> Finding | None:
     return None
 
 
-def _is_dangerous_git_kv(key_raw: str, val_raw: str) -> str | None:
+def _is_dangerous_git_kv(key_raw: str, val_raw: str, *, mode: str = "-c") -> str | None:
     key = key_raw.strip().lower()
     val = val_raw.strip()
     if key in _DANGEROUS_GIT_CONFIG_EXACT:
-        return f"git `-c {key_raw}=...` overrides an executable command hook."
+        return f"git `{mode} {key_raw}` overrides an executable command or hook path."
     if key.startswith("alias.") and val.startswith("!"):
-        return f"git `-c {key_raw}=!...` defines a shell-executing alias."
+        return f"git `{mode} {key_raw}=!...` defines a shell-executing alias."
     if key == "credential.helper" and (val.startswith("!") or _SHELL_META_RE.search(val)):
-        return "git `-c credential.helper=...` executes an arbitrary shell helper."
+        return f"git `{mode} credential.helper=...` executes an arbitrary shell helper."
     if key.startswith("remote.") and key.endswith((".uploadpack", ".receivepack")):
-        return f"git `-c {key_raw}=...` overrides the remote pack executable."
+        return f"git `{mode} {key_raw}=...` overrides the remote pack executable."
     if key.startswith("filter.") and key.endswith((".clean", ".smudge")):
-        return f"git `-c {key_raw}=...` defines an arbitrary Git filter command."
+        return f"git `{mode} {key_raw}=...` defines an arbitrary Git filter command."
+    if key.startswith("merge.") and key.endswith(".driver"):
+        return f"git `{mode} {key_raw}=...` configures an arbitrary merge driver command."
+    if key.startswith("diff.") and key.endswith((".command", ".textconv", ".driver")):
+        return f"git `{mode} {key_raw}=...` configures an arbitrary diff command/textconv hook."
+    if key.startswith("submodule.") and key.endswith(".update") and val.startswith("!"):
+        return f"git `{mode} {key_raw}=!...` triggers shell execution during submodule update."
     if key == "protocol.ext.allow" and val.lower() in ("always", "1", "true", "yes"):
-        return "git `-c protocol.ext.allow=always` enables arbitrary `ext::` helper commands."
+        return f"git `{mode} protocol.ext.allow=always` enables arbitrary `ext::` helper commands."
     return None
+
+
+def _check_git_config_write(rest: tuple[str, ...], raw: str) -> Finding | None:
+    pos: list[str] = []
+    i = 0
+    while i < len(rest):
+        tok = rest[i]
+        if tok in _GIT_CONFIG_READONLY_FLAGS:
+            return None
+        if tok == "--":
+            pos.extend(rest[i + 1 :])
+            break
+        if tok in _GIT_CONFIG_VAL_OPTS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        pos.append(tok)
+        i += 1
+    if len(pos) < 2:
+        return None
+    reason = _is_dangerous_git_kv(pos[0], pos[1], mode="config")
+    if not reason:
+        return None
+    return Finding(
+        "ASG-GIT-002",
+        Severity.CRITICAL,
+        "git",
+        reason,
+        raw,
+        "Remove executable Git configuration writes from automated agent commands.",
+    )
 
 
 def _check_git_option_injection(args: tuple[str, ...], raw: str) -> Finding | None:
@@ -273,6 +331,8 @@ def check_git_segment(seg: ParsedSegment) -> Finding | None:
     if opt_f:
         return opt_f
     sub, rest = _git_subcommand(seg.args)
+    if sub == "config":
+        return _check_git_config_write(rest, seg.raw)
     if sub == "push":
         return _check_git_push(rest, seg.raw)
     if sub == "reset" and "--hard" in rest:
