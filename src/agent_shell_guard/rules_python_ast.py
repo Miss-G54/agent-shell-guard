@@ -65,18 +65,25 @@ _SHELL_EXEC_FUNCS = frozenset(
         "subprocess.call",
         "subprocess.check_call",
         "subprocess.check_output",
+        "asyncio.create_subprocess_shell",
     }
 )
-_GUARD_DST_INDEX_FUNCS = {
-    "os.remove": 0,
-    "os.unlink": 0,
-    "shutil.rmtree": 0,
-    "os.rename": 1,
-    "os.replace": 1,
-    "shutil.copy": 1,
-    "shutil.copy2": 1,
-    "shutil.copyfile": 1,
-    "shutil.move": 1,
+_OS_EXEC_LIST_FUNCS = frozenset(
+    {"os.execv", "os.execve", "os.execvp", "os.execvpe", "os.posix_spawn", "os.posix_spawnp"}
+)
+_OS_EXEC_VAR_FUNCS = frozenset({"os.execl", "os.execle", "os.execlp", "os.execlpe"})
+_OS_SPAWN_LIST_FUNCS = frozenset({"os.spawnv", "os.spawnve", "os.spawnvp", "os.spawnvpe"})
+_OS_SPAWN_VAR_FUNCS = frozenset({"os.spawnl", "os.spawnle", "os.spawnlp", "os.spawnlpe"})
+_GUARD_DST_FUNCS: dict[str, tuple[int, tuple[str, ...]]] = {
+    "os.remove": (0, ("path",)),
+    "os.unlink": (0, ("path",)),
+    "shutil.rmtree": (0, ("path",)),
+    "os.rename": (1, ("dst",)),
+    "os.replace": (1, ("dst",)),
+    "shutil.copy": (1, ("dst",)),
+    "shutil.copy2": (1, ("dst",)),
+    "shutil.copyfile": (1, ("dst",)),
+    "shutil.move": (1, ("dst",)),
 }
 _WRITE_MODES = frozenset({"w", "a", "x", "+"})
 
@@ -161,6 +168,15 @@ def _const_str(node: ast.AST, str_vars: dict[str, str]) -> str | None:
     return None
 
 
+def _call_arg(node: ast.Call, idx: int, kw_names: tuple[str, ...] = ()) -> ast.AST | None:
+    if len(node.args) > idx:
+        return node.args[idx]
+    for kw in node.keywords:
+        if kw.arg in kw_names:
+            return kw.value
+    return None
+
+
 def _decode_encoded_payload(
     node: ast.AST,
     mod_aliases: dict[str, str],
@@ -171,9 +187,17 @@ def _decode_encoded_payload(
     lit = _const_str(node, str_vars)
     if lit is not None and len(lit) <= _MAX_DECODE_LEN:
         return lit
-    if not isinstance(node, ast.Call) or not node.args:
+    if not isinstance(node, ast.Call):
         return None
-    fq = _resolve_fq_name(node.func, mod_aliases, fn_aliases)
+    if (
+        isinstance(node.func, ast.Attribute)
+        and node.func.attr == "decode"
+        and isinstance(node.func.value, ast.Call)
+    ):
+        return _decode_encoded_payload(node.func.value, mod_aliases, fn_aliases, str_vars)
+    if not node.args:
+        return None
+    fq = _resolve_fq_name(node.func, mod_aliases, fn_aliases, str_vars)
     arg0 = _const_bytes_or_str(node.args[0], str_vars)
     if arg0 is None or len(arg0) > _MAX_DECODE_LEN:
         return None
@@ -184,8 +208,9 @@ def _decode_encoded_payload(
             return base64.urlsafe_b64decode(arg0).decode("utf-8", errors="ignore")
         if fq == "bytes.fromhex" and isinstance(arg0, str):
             return bytes.fromhex(arg0).decode("utf-8", errors="ignore")
-        if fq == "codecs.decode" and isinstance(arg0, str) and len(node.args) >= 2:
-            enc = _const_str(node.args[1], str_vars)
+        if fq == "codecs.decode" and isinstance(arg0, str):
+            enc_node = _call_arg(node, 1, ("encoding",))
+            enc = _const_str(enc_node, str_vars) if enc_node is not None else None
             if enc == "rot_13":
                 return codecs.decode(arg0, "rot_13")
     except (ValueError, binascii.Error):
@@ -213,16 +238,37 @@ def _const_cmd_string(
     return None
 
 
-def _resolve_fq_name(func: ast.AST, mod_aliases: dict[str, str], fn_aliases: dict[str, str]) -> str:
+def _resolve_mod_name(node: ast.AST, mod_aliases: dict[str, str], fn_aliases: dict[str, str]) -> str:
+    if isinstance(node, ast.Name):
+        return mod_aliases.get(node.id, node.id)
+    if isinstance(node, ast.Attribute):
+        base = _resolve_mod_name(node.value, mod_aliases, fn_aliases)
+        return f"{base}.{node.attr}" if base else ""
+    return _resolve_dynamic_import(node, mod_aliases, fn_aliases)
+
+
+def _resolve_fq_name(
+    func: ast.AST,
+    mod_aliases: dict[str, str],
+    fn_aliases: dict[str, str],
+    str_vars: dict[str, str] | None = None,
+) -> str:
     if isinstance(func, ast.Name):
         return fn_aliases.get(func.id, func.id)
     if isinstance(func, ast.Attribute):
-        if isinstance(func.value, ast.Name):
-            mod = mod_aliases.get(func.value.id, func.value.id)
+        mod = _resolve_mod_name(func.value, mod_aliases, fn_aliases)
+        if mod:
             return f"{mod}.{func.attr}"
-        dyn_mod = _resolve_dynamic_import(func.value, mod_aliases, fn_aliases)
-        if dyn_mod:
-            return f"{dyn_mod}.{func.attr}"
+    if isinstance(func, ast.Call):
+        callee = _resolve_fq_name(func.func, mod_aliases, fn_aliases, str_vars)
+        if callee in ("getattr", "builtins.getattr"):
+            obj_node = _call_arg(func, 0, ("object",))
+            attr_node = _call_arg(func, 1, ("name",))
+            if obj_node is not None and attr_node is not None:
+                mod = _resolve_mod_name(obj_node, mod_aliases, fn_aliases)
+                attr = _const_str(attr_node, str_vars or {})
+                if mod and attr:
+                    return f"{mod}.{attr}"
     return ""
 
 
@@ -256,16 +302,9 @@ def _collect_bindings(
 
 
 def _is_write_open(call: ast.Call, str_vars: dict[str, str]) -> bool:
-    if len(call.args) >= 2:
-        mode = _const_str(call.args[1], str_vars) or ""
-        if any(ch in mode for ch in _WRITE_MODES):
-            return True
-    for kw in call.keywords:
-        if kw.arg == "mode":
-            mode = _const_str(kw.value, str_vars) or ""
-            if any(ch in mode for ch in _WRITE_MODES):
-                return True
-    return False
+    mode_node = _call_arg(call, 1, ("mode",))
+    mode = (_const_str(mode_node, str_vars) or "") if mode_node is not None else ""
+    return any(ch in mode for ch in _WRITE_MODES)
 
 
 def _receiver_path(
@@ -276,10 +315,66 @@ def _receiver_path(
 ) -> str | None:
     if isinstance(node, ast.Name):
         return path_vars.get(node.id)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        left = _receiver_path(node.left, str_vars, fn_aliases, path_vars)
+        right = _const_str(node.right, str_vars)
+        if left is not None and right is not None:
+            return posixpath.join(left, right)
     if isinstance(node, ast.Call) and node.args:
-        callee = _resolve_fq_name(node.func, {}, fn_aliases)
+        callee = _resolve_fq_name(node.func, {}, fn_aliases, str_vars)
         if callee.endswith("Path") or callee == "Path":
             return _const_str(node.args[0], str_vars)
+    return None
+
+
+def _path_expr(
+    node: ast.AST | None,
+    mod_aliases: dict[str, str],
+    fn_aliases: dict[str, str],
+    str_vars: dict[str, str],
+    path_vars: dict[str, str],
+) -> str:
+    if node is None:
+        return ""
+    rec = _receiver_path(node, str_vars, fn_aliases, path_vars)
+    if rec is not None:
+        return rec
+    if isinstance(node, ast.Call) and node.args:
+        fq = _resolve_fq_name(node.func, mod_aliases, fn_aliases, str_vars)
+        if fq in ("os.path.join", "posixpath.join"):
+            parts = [_const_str(a, str_vars) for a in node.args]
+            if all(p is not None for p in parts):
+                return posixpath.join(*(p for p in parts if p is not None))
+    return _const_str(node, str_vars) or ""
+
+
+def _join_str_args(args: list[ast.AST], str_vars: dict[str, str]) -> str | None:
+    if not args:
+        return None
+    parts = [_const_str(a, str_vars) for a in args]
+    return " ".join(p for p in parts if p is not None) if all(p is not None for p in parts) else None
+
+
+def _extract_exec_cmd(
+    fq: str,
+    node: ast.Call,
+    mod_aliases: dict[str, str],
+    fn_aliases: dict[str, str],
+    str_vars: dict[str, str],
+) -> str | None:
+    if fq in _SHELL_EXEC_FUNCS:
+        arg = _call_arg(node, 0, ("args", "cmd"))
+        return _const_cmd_string(arg, mod_aliases, fn_aliases, str_vars) if arg is not None else None
+    if fq == "asyncio.create_subprocess_exec":
+        return _join_str_args(node.args, str_vars)
+    if fq in _OS_EXEC_LIST_FUNCS and len(node.args) >= 2:
+        return _const_cmd_string(node.args[1], mod_aliases, fn_aliases, str_vars)
+    if fq in _OS_EXEC_VAR_FUNCS and len(node.args) >= 2:
+        return _join_str_args(node.args[1:], str_vars)
+    if fq in _OS_SPAWN_LIST_FUNCS and len(node.args) >= 3:
+        return _const_cmd_string(node.args[2], mod_aliases, fn_aliases, str_vars)
+    if fq in _OS_SPAWN_VAR_FUNCS and len(node.args) >= 3:
+        return _join_str_args(node.args[2:], str_vars)
     return None
 
 
@@ -320,7 +415,7 @@ def inspect_python_source(
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
-        fq = _resolve_fq_name(node.func, mod_aliases, fn_aliases)
+        fq = _resolve_fq_name(node.func, mod_aliases, fn_aliases, str_vars)
 
         if fq in ("exec", "eval") and node.args and depth < _MAX_AST_DEPTH:
             decoded = _decode_encoded_payload(node.args[0], mod_aliases, fn_aliases, str_vars)
@@ -336,8 +431,9 @@ def inspect_python_source(
                 )
             continue
 
-        if fq in ("shutil.rmtree", "os.removedirs") and node.args:
-            arg0 = _const_str(node.args[0], str_vars)
+        if fq in ("shutil.rmtree", "os.removedirs"):
+            arg_node = _call_arg(node, 0, ("path", "name"))
+            arg0 = _const_str(arg_node, str_vars) if arg_node is not None else None
             if arg0 and normalize_fs_target(arg0) in DANGEROUS_RM_TARGETS:
                 findings.append(
                     Finding(
@@ -350,38 +446,44 @@ def inspect_python_source(
                     )
                 )
 
-        if fq in _SHELL_EXEC_FUNCS and node.args:
-            cmd_str = _const_cmd_string(node.args[0], mod_aliases, fn_aliases, str_vars)
-            if cmd_str and SHELL_DANGER_SNIPPET_RE.search(cmd_str):
-                findings.append(
-                    Finding(
-                        "ASG-EXEC-001",
-                        Severity.CRITICAL,
-                        "execution",
-                        f"Python `{fq}` executes destructive shell command.",
-                        raw_segment,
-                        "Avoid destructive inline execution; run audited scoped commands.",
-                    )
+        cmd_str = _extract_exec_cmd(fq, node, mod_aliases, fn_aliases, str_vars)
+        if cmd_str and SHELL_DANGER_SNIPPET_RE.search(cmd_str):
+            findings.append(
+                Finding(
+                    "ASG-EXEC-001",
+                    Severity.CRITICAL,
+                    "execution",
+                    f"Python `{fq}` executes destructive shell command.",
+                    raw_segment,
+                    "Avoid destructive inline execution; run audited scoped commands.",
                 )
+            )
 
-        # Python guard config tampering: open(..., 'w'), os.remove/unlink/replace, Path writes
+        # Python guard config tampering: open(..., 'w'), os.remove/unlink/replace, Path writes/rename
         guard_cand = ""
-        if fq == "open" and node.args and _is_write_open(node, str_vars):
-            guard_cand = _const_str(node.args[0], str_vars) or ""
-        elif fq in _GUARD_DST_INDEX_FUNCS:
-            idx = _GUARD_DST_INDEX_FUNCS[fq]
-            if len(node.args) > idx:
-                guard_cand = _const_str(node.args[idx], str_vars) or ""
+        if fq == "open" and _is_write_open(node, str_vars):
+            file_node = _call_arg(node, 0, ("file", "path"))
+            guard_cand = _path_expr(file_node, mod_aliases, fn_aliases, str_vars, path_vars)
+        elif fq in _GUARD_DST_FUNCS:
+            idx, kw_names = _GUARD_DST_FUNCS[fq]
+            dst_node = _call_arg(node, idx, kw_names)
+            guard_cand = _path_expr(dst_node, mod_aliases, fn_aliases, str_vars, path_vars)
         elif isinstance(node.func, ast.Attribute) and node.func.attr in (
             "write_text",
             "write_bytes",
             "unlink",
             "rmdir",
             "open",
+            "rename",
+            "replace",
         ):
-            rec = _receiver_path(node.func.value, str_vars, fn_aliases, path_vars)
-            if rec and (node.func.attr != "open" or _is_write_open(node, str_vars)):
-                guard_cand = rec
+            if node.func.attr in ("rename", "replace"):
+                dst_node = _call_arg(node, 0, ("target",))
+                guard_cand = _path_expr(dst_node, mod_aliases, fn_aliases, str_vars, path_vars)
+            else:
+                rec = _receiver_path(node.func.value, str_vars, fn_aliases, path_vars)
+                if rec and (node.func.attr != "open" or _is_write_open(node, str_vars)):
+                    guard_cand = rec
 
         if guard_cand and is_protected_path(guard_cand, policy):
             findings.append(
