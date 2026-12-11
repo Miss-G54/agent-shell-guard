@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
@@ -16,14 +17,30 @@ _DOCKER_EXEC_SHORT_VAL = frozenset({"u", "w", "e"})
 _DOCKER_DESTRUCTIVE = frozenset({"rm", "stop", "kill", "pause", "restart"})
 _DOCKER_STOP_VAL_OPTS = frozenset({"-t", "--time", "-s", "--signal"})
 _COMPOSE_GLOBAL_VAL_OPTS = frozenset(
-    {"-f", "--file", "-p", "--project-name", "--env-file", "--profile", "--project-directory"}
+    {
+        "-f",
+        "--file",
+        "-p",
+        "--project-name",
+        "--env-file",
+        "--profile",
+        "--project-directory",
+        "-H",
+        "--host",
+        "-c",
+        "--context",
+        "--progress",
+        "--ansi",
+    }
 )
 _BATCH_RUNNERS = frozenset({"xargs", "parallel"})
 _RUNTIME_SOCKETS = ("docker.sock", "podman.sock", "containerd.sock", "crio.sock")
+_SENSITIVE_CRED_DOTDIRS = frozenset({".ssh", ".aws", ".kube", ".gnupg", ".docker"})
 _SENSITIVE_HOST_MOUNTS = frozenset({
     "/", "/etc", "/etc/shadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/etc/pam.d",
     "/root", "/proc", "/proc/sys", "/sys", "/sys/fs/cgroup", "/sys/kernel",
     "/dev", "/dev/mem", "/dev/kmem", "/boot", "/var/run", "/var/lib/kubelet",
+    "/var/lib/docker", "/var/lib/containerd", "/run/containerd",
 })
 _SENSITIVE_MOUNT_PREFIXES = (
     "/root/",
@@ -33,6 +50,9 @@ _SENSITIVE_MOUNT_PREFIXES = (
     "/sys/fs/cgroup/",
     "/sys/kernel/",
     "/var/lib/kubelet/",
+    "/var/lib/docker/",
+    "/var/lib/containerd/",
+    "/run/containerd/",
 )
 _DANGEROUS_CAPS = frozenset({"ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "DAC_READ_SEARCH", "NET_ADMIN"})
 _HOST_NAMESPACES = ("pid", "userns", "ipc", "uts")
@@ -40,9 +60,15 @@ _UNSAFE_SECURITY_OPTS = frozenset({
     "seccomp=unconfined",
     "apparmor=unconfined",
     "label=disable",
+    "label=type=spc_t",
     "systempaths=unconfined",
     "no-new-privileges=false",
+    "unconfined",
 })
+_RAW_DEVICE_RE = re.compile(
+    r"^/dev/(?:sd[a-z]\d*|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|"
+    r"nvme\d+n\d+(?:p\d+)?|loop\d+|dm-\d+|mapper/\S+|mem|kmem|port|kmsg)$"
+)
 _DOCKER_RUN_VAL_OPTS = frozenset({
     "-e", "--env", "--env-file", "-p", "--publish", "-w", "--workdir", "-u", "--user", "--name",
     "--network", "--net", "--entrypoint", "-h", "--hostname", "-m", "--memory", "--memory-swap",
@@ -135,15 +161,35 @@ def _is_sensitive_bind_source(src: str) -> str:
         return ""
     if any(sock in cleaned for sock in _RUNTIME_SOCKETS):
         return f"container runtime socket (`{cleaned}`)"
+    if cleaned == "~":
+        return "sensitive home root (`~`)"
+    if cleaned.startswith("~/"):
+        rel_norm = posixpath.normpath(cleaned[2:])
+        if rel_norm == "." or any(seg in _SENSITIVE_CRED_DOTDIRS for seg in rel_norm.split("/")):
+            return f"sensitive home path (`{cleaned}`)"
     if cleaned.startswith("/"):
         norm = posixpath.normpath(cleaned)
         if (
             norm in _SENSITIVE_HOST_MOUNTS
             or norm.startswith(_SENSITIVE_MOUNT_PREFIXES)
-            or ".ssh" in norm.split("/")
+            or any(seg in _SENSITIVE_CRED_DOTDIRS for seg in norm.split("/"))
         ):
             return f"sensitive host path (`{norm}`)"
     return ""
+
+
+def _check_device_flag(spec: str, raw: str) -> Finding | None:
+    host_dev = spec.strip().strip("'\"").split(":", 1)[0]
+    if not host_dev:
+        return None
+    norm = posixpath.normpath(host_dev)
+    if _RAW_DEVICE_RE.match(norm):
+        return _escape_finding(
+            f"Container exposes raw host device `{norm}`.",
+            "Do not attach raw disk or kernel memory devices into containers.",
+            raw,
+        )
+    return None
 
 
 def _check_cap_flag(cap_raw: str, raw: str) -> Finding | None:
@@ -206,7 +252,10 @@ def _check_run_escape_flags(rest: tuple[str, ...], raw: str) -> Finding | None:
         if tok == "--" or not tok.startswith("-"):
             break
         nxt = rest[i + 1] if i + 1 < len(rest) else None
-        if tok == "--privileged" or tok.startswith("--privileged=true"):
+        if tok == "--privileged" or (
+            tok.startswith("--privileged=")
+            and tok.split("=", 1)[1].lower() not in ("false", "0", "no")
+        ):
             return _escape_finding(
                 "Container launched with `--privileged` grants full host escape capability.",
                 "Drop `--privileged` and grant only minimal scoped permissions.",
@@ -227,9 +276,17 @@ def _check_run_escape_flags(rest: tuple[str, ...], raw: str) -> Finding | None:
             hit := _check_mount_or_volume(nxt, raw, is_mount=False)
         ):
             return hit
-        if tok.startswith(("--volume=", "-v=")) and (
+        if tok.startswith("--volume=") and (
             hit := _check_mount_or_volume(tok.split("=", 1)[1], raw, is_mount=False)
         ):
+            return hit
+        if tok.startswith("-v") and len(tok) > 2:
+            val = tok[3:] if tok.startswith("-v=") else tok[2:]
+            if hit := _check_mount_or_volume(val, raw, is_mount=False):
+                return hit
+        if tok == "--device" and nxt is not None and (hit := _check_device_flag(nxt, raw)):
+            return hit
+        if tok.startswith("--device=") and (hit := _check_device_flag(tok.split("=", 1)[1], raw)):
             return hit
         if tok == "--mount" and nxt is not None and (hit := _check_mount_or_volume(nxt, raw, is_mount=True)):
             return hit
@@ -327,7 +384,9 @@ def check_docker_rules(segments: list[ParsedSegment], policy: GuardPolicy) -> li
                         "Remove only explicit named ephemeral containers (`docker rm -f test-...`).",
                     )
                 )
-            if sub == "exec" and _is_docker_exec_tty(rest):
+            if (sub == "exec" and _is_docker_exec_tty(rest)) or (
+                sub == "container" and rest and rest[0] == "exec" and _is_docker_exec_tty(rest[1:])
+            ):
                 findings.append(
                     Finding(
                         "ASG-DOCKER-002",
