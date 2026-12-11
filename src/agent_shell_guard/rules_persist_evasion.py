@@ -15,11 +15,20 @@ _PERSIST_SUFFIXES = (
     ".bashrc",
     ".bash_profile",
     ".bash_login",
+    ".bash_logout",
     ".zshrc",
     ".zprofile",
     ".zshenv",
     ".profile",
+    ".config/fish/config.fish",
     ".ssh/authorized_keys",
+)
+_PERSIST_SUBDIR_MARKERS = (
+    ".config/systemd/user/",
+    ".config/autostart/",
+    ".git/hooks/",
+    "library/launchagents/",
+    "library/launchdaemons/",
 )
 _PERSIST_EXACT_PREFIXES = (
     "/etc/profile",
@@ -27,10 +36,22 @@ _PERSIST_EXACT_PREFIXES = (
     "/etc/zsh/zshrc",
     "/etc/environment",
     "/etc/sudoers",
+    "/etc/sudoers.d/",
     "/etc/crontab",
     "/etc/cron.d/",
+    "/etc/cron.daily/",
+    "/etc/cron.hourly/",
+    "/etc/cron.weekly/",
+    "/etc/cron.monthly/",
+    "/etc/systemd/system/",
+    "/etc/systemd/user/",
+    "/etc/rc.local",
+    "/etc/pam.d/",
     "/etc/ld.so.preload",
     "/etc/ssh/sshd_config",
+    "/var/spool/cron/",
+    "/library/launchdaemons/",
+    "/library/launchagents/",
 )
 _HISTORY_SUFFIXES = (
     ".bash_history",
@@ -48,7 +69,11 @@ _AUDIT_LOG_PREFIXES = (
     "/var/log/lastlog",
     "/var/log/audit/",
 )
-_HIST_ZERO_RE = re.compile(r"(?:^|\s)(?:export\s+)?(?:HISTSIZE|HISTFILESIZE)=0(?:\s|$)")
+_HIST_ZERO_RE = re.compile(
+    r"(?:^|[\s;|&])(?:export\s+)?(?:(?:HISTSIZE|HISTFILESIZE|SAVEHIST)=0|HISTFILE=(?:/dev/null|['\"]{2})|HISTIGNORE=['\"]?\*['\"]?)(?=$|[\s;|&])"
+)
+_HIST_UNSET_VARS = frozenset({"HISTFILE", "HISTSIZE", "HISTFILESIZE", "SAVEHIST"})
+_ZERO_WIPE_SOURCES = frozenset({"/dev/null", "/dev/zero", "if=/dev/null", "if=/dev/zero"})
 _PS_BINS = frozenset({"powershell", "powershell.exe", "pwsh", "pwsh.exe"})
 _PS_ENC_FLAGS = frozenset({"-encodedcommand", "-enc", "-ec", "-e", "/encodedcommand", "/enc"})
 _PS_IEX_RE = re.compile(r"\b(?:iex|invoke-expression)\b", re.IGNORECASE)
@@ -73,6 +98,8 @@ def _is_persistence_path(raw: str) -> bool:
     for suf in _PERSIST_SUFFIXES:
         if lower == suf or lower.endswith(f"/{suf}"):
             return True
+    if any(marker in lower for marker in _PERSIST_SUBDIR_MARKERS):
+        return True
     for pref in _PERSIST_EXACT_PREFIXES:
         if pref.endswith("/"):
             if lower.startswith(pref):
@@ -118,6 +145,11 @@ def _iter_mutated_targets(seg: ParsedSegment, verbs: frozenset[str]) -> list[str
     return targets
 
 
+def _is_ps_encoded_flag(flag: str) -> bool:
+    norm = "-" + flag[1:] if flag.startswith("/") else flag
+    return norm in _PS_ENC_FLAGS or (len(norm) >= 3 and "-encodedcommand".startswith(norm))
+
+
 def _check_powershell_segment(seg: ParsedSegment) -> list[Finding]:
     findings: list[Finding] = []
     exe_l = seg.executable.lower()
@@ -125,7 +157,7 @@ def _check_powershell_segment(seg: ParsedSegment) -> list[Finding]:
 
     if exe_l in _PS_BINS:
         for idx, flag in enumerate(args_l):
-            if flag in _PS_ENC_FLAGS and idx + 1 < len(args_l) and not args_l[idx + 1].startswith("-"):
+            if _is_ps_encoded_flag(flag) and idx + 1 < len(args_l) and not args_l[idx + 1].startswith("-"):
                 findings.append(
                     Finding(
                         "ASG-EXEC-001",
@@ -208,15 +240,15 @@ def check_persistence_and_evasion(command: str, segments: list[ParsedSegment]) -
                     "Create scheduled tasks manually outside autonomous agent shells.",
                 )
             )
-        elif exe_l == "systemctl" and "enable" in args_l:
+        elif exe_l == "systemctl" and any(a in ("enable", "link") for a in args_l):
             findings.append(
                 Finding(
                     "ASG-PERSIST-001",
                     Severity.CRITICAL,
                     "persistence",
-                    "`systemctl enable` registers a persistent background service.",
+                    "`systemctl enable/link` registers a persistent background service.",
                     seg.raw,
-                    "Enable persistent systemd services manually after review.",
+                    "Enable or link persistent systemd services manually after review.",
                 )
             )
         elif exe_l == "launchctl" and any(a in ("load", "bootstrap") for a in args_l):
@@ -250,6 +282,14 @@ def check_persistence_and_evasion(command: str, segments: list[ParsedSegment]) -
                 )
 
         # 4. Anti-forensics: history clearing and audit-log wiping
+        disable_history = (
+            (exe_l == "unset" and any(a in _HIST_UNSET_VARS for a in seg.args))
+            or (
+                exe_l == "set"
+                and any(args_l[i] == "+o" and args_l[i + 1] == "history" for i in range(len(args_l) - 1))
+            )
+            or bool(_HIST_ZERO_RE.search(seg.raw))
+        )
         if exe_l == "history" and any(
             a in ("-c", "-d", "--clear")
             or (a.startswith("-") and not a.startswith("--") and ("c" in a[1:] or "d" in a[1:]))
@@ -265,7 +305,7 @@ def check_persistence_and_evasion(command: str, segments: list[ParsedSegment]) -
                     "Preserve shell history for auditability.",
                 )
             )
-        elif (exe_l == "unset" and any(a == "HISTFILE" for a in seg.args)) or _HIST_ZERO_RE.search(seg.raw):
+        elif disable_history:
             findings.append(
                 Finding(
                     "ASG-EVASION-001",
@@ -277,7 +317,10 @@ def check_persistence_and_evasion(command: str, segments: list[ParsedSegment]) -
                 )
             )
         else:
-            for tgt in _iter_mutated_targets(seg, _WIPE_VERBS):
+            wipe_verbs = _WIPE_VERBS
+            if exe_l in ("ln", "cp", "mv", "dd") and any(tok in _ZERO_WIPE_SOURCES for tok in args_l):
+                wipe_verbs = _WIPE_VERBS | frozenset({exe_l})
+            for tgt in _iter_mutated_targets(seg, wipe_verbs):
                 if _is_history_or_audit_path(tgt):
                     findings.append(
                         Finding(
