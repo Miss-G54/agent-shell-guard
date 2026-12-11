@@ -9,7 +9,19 @@ from urllib.parse import urlparse
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
 
-_NET_CLIENTS = frozenset({"curl", "wget"})
+_NET_CLIENTS = frozenset(
+    {
+        "curl",
+        "wget",
+        "http",
+        "xh",
+        "fetch",
+        "iwr",
+        "invoke-webrequest",
+        "irm",
+        "invoke-restmethod",
+    }
+)
 _NET_SINKS = frozenset(
     {
         "curl",
@@ -29,17 +41,33 @@ _NET_SINKS = frozenset(
     }
 )
 _SHELL_INTERPRETERS = frozenset(
-    {"sh", "bash", "zsh", "dash", "fish", "ksh", "python", "python3", "perl", "ruby", "node"}
+    {
+        "sh",
+        "bash",
+        "zsh",
+        "dash",
+        "fish",
+        "ksh",
+        "pwsh",
+        "powershell",
+        "iex",
+        "invoke-expression",
+        "python",
+        "python3",
+        "perl",
+        "ruby",
+        "node",
+    }
 )
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _SUBSHELL_EXEC_BINS = _SHELL_INTERPRETERS | frozenset({"eval", "source", "."})
+_EXEC_WRAPPERS = frozenset({"env", "nice", "nohup", "timeout", "time", "exec", "sudo", "doas"})
 _SECRET_READERS = frozenset(
     {"cat", "head", "tail", "less", "more", "tac", "nl", "base64", "xxd", "gzip", "tar", "cp"}
 )
 _VAULT_READERS = _SECRET_READERS | frozenset(
-    {"strings", "tr", "grep", "rg", "awk", "sed", "od", "hexdump", "cut", "tee"}
+    {"strings", "tr", "grep", "rg", "awk", "sed", "od", "hexdump", "cut", "tee", "get-content"}
 )
-_ENV_DUMP_BINS = frozenset({"env", "printenv", "set"})
 _PS_LIST_BINS = frozenset({"get-childitem", "gci", "dir", "ls"})
 _PS_ENV_DRIVE_RE = re.compile(r"(?:^|[\s'\"])env:(?:$|[\s'\"\\/|])", re.IGNORECASE)
 
@@ -77,28 +105,43 @@ _SECRET_ENV_VAR_RE = re.compile(
     r")(?:\}|$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
-_LOCALHOST_URL_RE = re.compile(
-    r"https?://(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:/|\b)",
-    re.IGNORECASE,
-)
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
 _ANY_URL_RE = re.compile(r"https?://[^\s'\"]+", re.IGNORECASE)
 _INTERACTIVE_BINS = frozenset({"vim", "vi", "nvim", "nano", "less", "more", "htop", "watch"})
 
 
 def _is_shell_interpreter(exe: str) -> bool:
-    return exe in _SHELL_INTERPRETERS or bool(_PYTHON_BIN_RE.match(exe))
+    exe_l = exe.lower()
+    return exe_l in _SHELL_INTERPRETERS or bool(_PYTHON_BIN_RE.match(exe_l))
+
+
+def _is_localhost_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return False
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    return (parsed.hostname or "").lower() in _LOCAL_HOSTS
 
 
 def _reads_sensitive_target(seg: ParsedSegment) -> bool:
+    exe_l = seg.executable.lower()
     return bool(
-        (seg.executable in _SECRET_READERS and _SECRET_PATH_RE.search(seg.raw))
-        or (seg.executable in _VAULT_READERS and _GLOBAL_VAULT_RE.search(seg.raw))
+        (exe_l in _SECRET_READERS and _SECRET_PATH_RE.search(seg.raw))
+        or (exe_l in _VAULT_READERS and _GLOBAL_VAULT_RE.search(seg.raw))
     )
 
 
 def _is_decoder_stage(seg: ParsedSegment) -> str:
-    exe = seg.executable
-    if exe in ("base64", "base32") and any(t in ("-d", "--decode", "-D") for t in seg.args):
+    exe = seg.executable.lower()
+    if exe in ("base64", "base32") and any(
+        t == "--decode"
+        or (t.startswith("-") and not t.startswith("--") and ("d" in t[1:] or "D" in t[1:]))
+        for t in seg.args
+    ):
         return exe
     if exe == "xxd" and any(
         t == "-r" or (t.startswith("-") and not t.startswith("--") and "r" in t[1:]) for t in seg.args
@@ -106,7 +149,10 @@ def _is_decoder_stage(seg: ParsedSegment) -> str:
         return "xxd -r"
     if exe == "rev":
         return "rev"
-    if exe == "openssl" and "enc" in seg.args and any(t in ("-d", "-decrypt") for t in seg.args):
+    if exe == "openssl" and any(a in seg.args for a in ("enc", "base64")) and any(
+        t in ("-d", "-decrypt") or (t.startswith("-") and not t.startswith("--") and "d" in t[1:])
+        for t in seg.args
+    ):
         return "openssl enc -d"
     return ""
 
@@ -128,16 +174,20 @@ def _split_pipe_chains(segments: list[ParsedSegment]) -> list[list[ParsedSegment
 
 def _is_env_source(seg: ParsedSegment) -> bool:
     exe_l = seg.executable.lower()
-    if exe_l in ("env", "printenv"):
+    if exe_l in ("env", "printenv") or (exe_l == "set" and not seg.args):
+        return True
+    if exe_l in ("export", "declare", "typeset") and "-p" in seg.args:
         return True
     return exe_l in _PS_LIST_BINS and bool(_PS_ENV_DRIVE_RE.search(seg.raw))
 
 
 def _targets_only_localhost(raw: str) -> bool:
     urls = _ANY_URL_RE.findall(raw)
-    if not urls:
-        return False
-    return all(bool(_LOCALHOST_URL_RE.match(u)) for u in urls)
+    return bool(urls) and all(_is_localhost_url(u) for u in urls)
+
+
+def _is_gh_gist_create(args: tuple[str, ...] | list[str]) -> bool:
+    return any(args[i] == "gist" and args[i + 1] == "create" for i in range(len(args) - 1))
 
 
 def _check_pipe_chains(segments: list[ParsedSegment]) -> list[Finding]:
@@ -145,7 +195,7 @@ def _check_pipe_chains(segments: list[ParsedSegment]) -> list[Finding]:
     for chain in _split_pipe_chains(segments):
         if len(chain) < 2:
             continue
-        net_src = next((s for s in chain[:-1] if s.executable in _NET_CLIENTS), None)
+        net_src = next((s for s in chain[:-1] if s.executable.lower() in _NET_CLIENTS), None)
         shell_dst = next((s for s in chain[1:] if _is_shell_interpreter(s.executable)), None)
         if net_src is not None and shell_dst is not None and chain.index(net_src) < chain.index(shell_dst):
             findings.append(
@@ -220,8 +270,8 @@ def _extract_downloaded_targets(seg: ParsedSegment) -> list[str]:
     exe_l = seg.executable.lower()
     if exe_l not in ("curl", "wget", "iwr", "invoke-webrequest"):
         return []
-    urls = _ANY_URL_RE.findall(seg.raw)
-    if not urls or all(_LOCALHOST_URL_RE.match(u) for u in urls):
+    urls = [u for u in _ANY_URL_RE.findall(seg.raw) if not _is_localhost_url(u)]
+    if not urls:
         return []
     out_flags = (
         ("-o", "--output")
@@ -257,7 +307,7 @@ def _extract_downloaded_targets(seg: ParsedSegment) -> list[str]:
             remote_name = True
         i += 1
     if not paths and (remote_name or exe_l == "wget"):
-        for u in (x for x in urls if not _LOCALHOST_URL_RE.match(x)):
+        for u in urls:
             if bname := posixpath.basename(urlparse(u).path):
                 paths.append(bname)
     return [p for p in paths if p and p not in ("-", "/dev/null")]
@@ -289,16 +339,18 @@ def _check_staged_fetch_exec(segments: list[ParsedSegment]) -> list[Finding]:
         if not downloaded_exact and not downloaded_names:
             continue
 
-        direct_tok = seg.tokens[0] if seg.tokens else seg.executable
+        direct_tok = next(
+            (t for t in seg.tokens if _norm_exec_candidate(t)[1].lower() == seg.executable.lower()),
+            seg.tokens[0] if seg.tokens else seg.executable,
+        )
         d_norm, d_base = _norm_exec_candidate(direct_tok)
         executed = (d_norm in downloaded_exact) or (
             ("./" in direct_tok or "/" in direct_tok) and d_base in downloaded_names
         )
-        interp = _is_shell_interpreter(seg.executable) or seg.executable in (
+        interp = _is_shell_interpreter(seg.executable) or seg.executable.lower() in (
             "source",
             ".",
-            "pwsh",
-            "powershell",
+            *_EXEC_WRAPPERS,
         )
         if not executed and interp:
             for tok in seg.args:
@@ -326,7 +378,7 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
     findings = _check_pipe_chains(segments)
     findings.extend(_check_staged_fetch_exec(segments))
     top = [s for s in segments if not s.is_subshell]
-    sub_has_net_client = any(s.is_subshell and s.executable in _NET_CLIENTS for s in segments)
+    sub_has_net_client = any(s.is_subshell and s.executable.lower() in _NET_CLIENTS for s in segments)
     sub_has_secret_src = any(
         s.is_subshell
         and (
@@ -338,7 +390,8 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
 
     if sub_has_net_client:
         for seg in top:
-            if seg.executable in _SUBSHELL_EXEC_BINS or _PYTHON_BIN_RE.match(seg.executable):
+            exe_l = seg.executable.lower()
+            if exe_l in _SUBSHELL_EXEC_BINS or _PYTHON_BIN_RE.match(exe_l):
                 findings.append(
                     Finding(
                         "ASG-NET-001",
@@ -392,7 +445,7 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                         "Never transmit secret tokens/keys in outbound agent shell commands.",
                     )
                 )
-        elif exe_l == "gh" and len(seg.args) >= 2 and seg.args[0] == "gist" and seg.args[1] == "create":
+        elif exe_l == "gh" and _is_gh_gist_create(seg.args):
             if _SECRET_PATH_RE.search(seg.raw):
                 findings.append(
                     Finding(
@@ -404,7 +457,7 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                         "Never upload credential or token config files to GitHub Gists.",
                     )
                 )
-        elif seg.executable in _VAULT_READERS and _GLOBAL_VAULT_RE.search(seg.raw):
+        elif exe_l in _VAULT_READERS and _GLOBAL_VAULT_RE.search(seg.raw):
             findings.append(
                 Finding(
                     "ASG-SEC-002",
