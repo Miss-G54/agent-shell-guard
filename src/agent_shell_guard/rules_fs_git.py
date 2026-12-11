@@ -22,15 +22,21 @@ from agent_shell_guard.tokenizer import ParsedSegment
 
 _BLOCK_DEV_RE = re.compile(
     r"^/dev/(?:sd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|nvme\d+n\d+(?:p\d+)?"
-    r"|hd[a-z]\d*|mmcblk\d+(?:p\d+)?|md\d+|disk\d+)$"
+    r"|hd[a-z]\d*|mmcblk\d+(?:p\d+)?|md\d+|disk\d+|dm-\d+|loop\d+|zram\d+|mapper/[^\s/]+)$"
 )
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _XARGS_RUNNERS = frozenset({"xargs", "parallel"})
-_PERM_MODE_FLAGS = frozenset({"777", "000", "a+rwx"})
+_PERM_MODE_RE = re.compile(r"^(?:0{3,4}|0?777|(?:[augo]*)[+=]rwx|a-rwx|[augo]*=0+)$")
+_PY_PRE_C_FLAGS = frozenset("BEOISsuqP")
+_FIND_PRE_PATH_FLAGS = frozenset({"-H", "-L", "-P"})
 _ABSOLUTE_FIND_WIPE_ROOTS = frozenset(
     ROOT_PERM_TARGETS
     | {"/home", "/root", "/opt", "/srv", "~", "~/*", "$HOME", "${HOME}", "$HOME/*", "${HOME}/*"}
 )
+
+
+def _is_dangerous_perm_mode(tok: str) -> bool:
+    return bool(_PERM_MODE_RE.match(tok))
 
 
 def _normalize_fs_target(tok: str) -> str:
@@ -59,16 +65,36 @@ def _extract_inline_code(is_python: bool, args: tuple[str, ...]) -> str:
             break
         if tok in (flag, "--eval") and i + 1 < len(args):
             return args[i + 1]
+        if is_python and tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
+            chars = tok[1:]
+            c_idx = chars.find("c")
+            if c_idx != -1 and all(ch in _PY_PRE_C_FLAGS for ch in chars[:c_idx]):
+                if c_idx + 1 < len(chars):
+                    return chars[c_idx + 1 :]
+                if i + 1 < len(args):
+                    return args[i + 1]
         i += 1
     return ""
 
 
 def _extract_find_roots(args: tuple[str, ...]) -> list[str]:
     roots: list[str] = []
-    for tok in args:
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in _FIND_PRE_PATH_FLAGS or re.match(r"^-O\d+$", tok):
+            i += 1
+            continue
+        if tok == "-D":
+            i += 2
+            continue
+        break
+    while i < len(args):
+        tok = args[i]
         if tok.startswith("-") or tok in ("!", "(", ")"):
             break
         roots.append(normalize_fs_target(tok))
+        i += 1
     return roots or ["."]
 
 
@@ -105,7 +131,7 @@ def _is_destructive_exec_cmd(cmd_toks: list[str], roots: list[str]) -> bool:
     if sub_exe == "chmod":
         return (
             _has_recursive_flag(sub_args, uppercase_only=True)
-            and any(t in _PERM_MODE_FLAGS for t in sub_args)
+            and any(_is_dangerous_perm_mode(t) for t in sub_args)
             and any(r in ROOT_PERM_TARGETS for r in roots)
         )
     if sub_exe == "chown":
@@ -264,7 +290,7 @@ def check_filesystem_and_git_rules(
         elif exe == "chmod":
             if (
                 _has_recursive_flag(seg.args, uppercase_only=True)
-                and any(t in _PERM_MODE_FLAGS for t in seg.args)
+                and any(_is_dangerous_perm_mode(t) for t in seg.args)
                 and any(
                     normalize_fs_target(t) in ROOT_PERM_TARGETS
                     for t in seg.args
