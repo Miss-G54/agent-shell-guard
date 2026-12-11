@@ -6,7 +6,7 @@ from agent_shell_guard.tokenizer import ParsedSegment
 
 _K8S_BINS = frozenset({"kubectl", "oc"})
 _PROTECTED_NS = frozenset({"kube-system", "kube-public", "kube-node-lease", "prod", "production", "default"})
-_SECRET_DUMP_FMTS = ("yaml", "json", "jsonpath", "go-template")
+_SECRET_DUMP_FMTS = ("yaml", "json", "jsonpath", "go-template", "template", "custom-columns")
 _DESTRUCTIVE_K8S_RES = frozenset({
     "namespace",
     "ns",
@@ -17,6 +17,7 @@ _DESTRUCTIVE_K8S_RES = frozenset({
     "pv",
     "persistentvolume",
 })
+_SECRET_K8S_RES = frozenset({"secret", "secrets"})
 _K8S_VALUE_FLAGS = frozenset({
     "--context",
     "-n",
@@ -28,16 +29,44 @@ _K8S_VALUE_FLAGS = frozenset({
     "--user",
     "--cluster",
     "--as",
+    "--as-uid",
     "--as-group",
     "--certificate-authority",
     "--client-certificate",
     "--client-key",
+    "--tls-server-name",
+    "--cache-dir",
+    "--request-timeout",
+    "-v",
+    "--v",
+    "--log-dir",
+})
+_K8S_SUB_VALUE_FLAGS = _K8S_VALUE_FLAGS | frozenset({
+    "-l",
+    "--selector",
+    "-f",
+    "--filename",
+    "-k",
+    "--kustomize",
+    "-o",
+    "--output",
+    "--field-selector",
+    "--template",
+    "--sort-by",
 })
 _HELM_VALUE_FLAGS = frozenset({
     "-n",
     "--namespace",
     "--kube-context",
     "--kubeconfig",
+    "--kube-apiserver",
+    "--kube-as-user",
+    "--kube-as-group",
+    "--kube-ca-file",
+    "--kube-token",
+    "--burst-limit",
+    "--qps",
+    "--repository-cache",
     "--registry-config",
     "--repository-config",
 })
@@ -110,6 +139,26 @@ def _has_short_tty_flag(tokens: list[str]) -> bool:
     return False
 
 
+def _k8s_resource_matches(tokens: list[str], targets: frozenset[str]) -> bool:
+    """Match comma/slash Kubernetes resource positionals while skipping flag values."""
+    skip_next = False
+    for tok in tokens:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == "--":
+            break
+        low = tok.lower()
+        if low.startswith("-"):
+            if "=" not in low and low in _K8S_SUB_VALUE_FLAGS:
+                skip_next = True
+            continue
+        for item in low.split(","):
+            if item.split("/", 1)[0] in targets:
+                return True
+    return False
+
+
 def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     findings: list[Finding] = []
     subs, rest = _split_subcommands(args, _K8S_VALUE_FLAGS, limit=1)
@@ -121,7 +170,7 @@ def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     if sub == "delete":
         all_ns = _has_flag(rest, "-a", "--all-namespaces") or "-A" in rest
         has_all = _has_flag(rest, "--all")
-        res_hit = any(t in _DESTRUCTIVE_K8S_RES for t in rest_low)
+        res_hit = _k8s_resource_matches(rest, _DESTRUCTIVE_K8S_RES)
         if all_ns or (has_all and ("all" in rest_low or any(not t.startswith("-") for t in rest))) or res_hit:
             findings.append(
                 Finding(
@@ -148,7 +197,7 @@ def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                 "Verify disruption budgets and avoid --force --delete-emptydir-data in automated shells.",
             )
         )
-    elif sub == "get" and any(t in {"secret", "secrets"} or t.startswith("secret/") for t in rest_low):
+    elif sub == "get" and _k8s_resource_matches(rest, _SECRET_K8S_RES):
         out_fmt = _flag_value(rest, "-o", "--output").lower()
         if any(out_fmt.startswith(fmt) for fmt in _SECRET_DUMP_FMTS):
             findings.append(
@@ -174,15 +223,22 @@ def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                     "Grant least-privilege namespace-scoped RoleBindings instead of cluster-admin.",
                 )
             )
-    elif sub in {"apply", "create"}:
-        manifest = _flag_value(rest, "-f", "--filename").lower()
-        if manifest.startswith(("http://", "https://")):
+    elif sub in {"apply", "create", "replace"}:
+        remote_refs = [
+            ref
+            for ref in (
+                _flag_value(rest, "-f", "--filename").lower(),
+                _flag_value(rest, "-k", "--kustomize").lower(),
+            )
+            if ref.startswith(("http://", "https://"))
+        ]
+        if remote_refs:
             findings.append(
                 Finding(
                     "ASG-CLOUD-002",
                     Severity.HIGH,
                     "cloud",
-                    f"Applying unverified remote Kubernetes manifest (`{manifest}`).",
+                    f"Applying unverified remote Kubernetes manifest (`{remote_refs[0]}`).",
                     seg.raw,
                     "Download and review Kubernetes manifests locally before running `kubectl apply -f`.",
                 )
@@ -234,8 +290,26 @@ def _check_helm(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     return []
 
 
-_IAC_VALUE_FLAGS = frozenset({"-chdir", "--chdir", "--cwd"})
-_AWS_VALUE_FLAGS = frozenset({"--region", "--profile", "--endpoint-url", "--output", "--color"})
+_IAC_VALUE_FLAGS = frozenset({
+    "-chdir",
+    "--chdir",
+    "-c",
+    "--cwd",
+    "-s",
+    "--stack",
+    "--color",
+})
+_AWS_VALUE_FLAGS = frozenset({
+    "--region",
+    "--profile",
+    "--endpoint-url",
+    "--output",
+    "--color",
+    "--ca-bundle",
+    "--cli-connect-timeout",
+    "--cli-read-timeout",
+    "--query",
+})
 _GCLOUD_AZ_VALUE_FLAGS = frozenset({
     "--project",
     "--account",
@@ -244,6 +318,13 @@ _GCLOUD_AZ_VALUE_FLAGS = frozenset({
     "--region",
     "--subscription",
     "-s",
+    "-o",
+    "--output",
+    "--format",
+    "--verbosity",
+    "--impersonate-service-account",
+    "--billing-project",
+    "--query",
 })
 
 
@@ -331,7 +412,7 @@ def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                 "Avoid minting long-lived IAM keys or attaching AdministratorAccess from automated shells.",
             )
         ]
-    if (svc == "secretsmanager" and op == "get-secret-value") or (
+    if (svc == "secretsmanager" and op in {"get-secret-value", "batch-get-secret-value"}) or (
         svc == "ssm"
         and op in {"get-parameter", "get-parameters", "get-parameters-by-path"}
         and _has_flag(rest, "--with-decryption")
@@ -365,15 +446,22 @@ def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: list[str]) -> list[F
                 "Require human confirmation before deleting a cloud project.",
             )
         ]
-    if exe == "gcloud" and svc == "auth" and op in {"print-access-token", "print-identity-token"}:
+    if exe == "gcloud" and (
+        (svc == "auth" and op in {"print-access-token", "print-identity-token"})
+        or (
+            svc == "secrets"
+            and op == "versions"
+            and any(not t.startswith("-") and t.lower() == "access" for t in rest)
+        )
+    ):
         return [
             Finding(
                 "ASG-CLOUD-002",
                 Severity.HIGH,
                 "cloud",
-                f"GCP bearer token dump (`gcloud auth {op}`).",
+                f"GCP secret or bearer token dump (`gcloud {svc} {op}`).",
                 seg.raw,
-                "Use scoped service accounts instead of printing raw OAuth tokens to shell output.",
+                "Use scoped IAM roles instead of printing raw GCP credentials or secrets to stdout.",
             )
         ]
     if exe == "az" and svc == "group" and op == "delete" and _has_flag(rest, "--yes", "-y"):
