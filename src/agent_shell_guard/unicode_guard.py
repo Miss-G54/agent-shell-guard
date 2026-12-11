@@ -6,7 +6,10 @@ import unicodedata
 
 from agent_shell_guard.models import Finding, Severity
 
-ZERO_WIDTH_CHARS: frozenset[str] = frozenset("\u200b\u200c\u200d\u200e\u200f\u2060\ufeff\u00ad\u180e")
+ZERO_WIDTH_CHARS: frozenset[str] = frozenset(
+    "\u200b\u200c\u200d\u200e\u200f\u2060\u2061\u2062\u2063\u2064"
+    "\ufeff\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u2028\u2029\u3164\uffa0"
+)
 BIDI_OVERRIDE_CHARS: frozenset[str] = frozenset(
     "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 )
@@ -14,9 +17,17 @@ _TAG_START = 0xE0001
 _TAG_END = 0xE007F
 _TAG_ASCII_OFFSET = 0xE0000
 
-_OSC_ESCAPE_RE = re.compile(r"\x1b\](?:8;|0;|2;)[^\x07\x1b]*(?:\x07|\x1b\\)")
-_RAW_ESC_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+_OSC_ESCAPE_RE = re.compile(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)")
+_CSI_ESCAPE_RE = re.compile(r"(?:\x1b\[|\x9b)[0-9;?<>=]*[@-~]")
 _SHELL_SPLIT_RE = re.compile(r"(?:&&|\|\||[;\n|&()])")
+_WRAPPER_CMDS: frozenset[str] = frozenset(
+    {
+        "sudo", "env", "command", "nohup", "doas", "timeout",
+        "nice", "time", "exec", "stdbuf", "ionice", "chrt", "xargs",
+    }
+)
+_WRAPPER_FLAG_WITH_ARG: frozenset[str] = frozenset({"-u", "-g", "-C", "-n", "-k", "-s", "-i", "-o", "-t"})
+_NUMERIC_ARG_RE = re.compile(r"^-?\d+(?:\.\d+)?[smhd]?$")
 
 CONFUSABLE_MAP: dict[str, str] = {
     # Cyrillic lowercase & uppercase lookalikes
@@ -67,11 +78,21 @@ def has_unicode_tags(text: str) -> bool:
     return any(_TAG_START <= ord(ch) <= _TAG_END for ch in text)
 
 
+def _is_variation_stego(cp: int) -> bool:
+    return (0xFE00 <= cp <= 0xFE0E) or (0xE0100 <= cp <= 0xE01EF)
+
+
 def skeletonize_token(token: str) -> str:
     """Convert non-ASCII confusables and fullwidth chars in `token` to an ASCII skeleton."""
     out: list[str] = []
     for ch in unicodedata.normalize("NFKC", token):
-        if ch in ZERO_WIDTH_CHARS or ch in BIDI_OVERRIDE_CHARS or _TAG_START <= ord(ch) <= _TAG_END:
+        cp = ord(ch)
+        if (
+            ch in ZERO_WIDTH_CHARS
+            or ch in BIDI_OVERRIDE_CHARS
+            or _TAG_START <= cp <= _TAG_END
+            or _is_variation_stego(cp)
+        ):
             continue
         out.append(CONFUSABLE_MAP.get(ch, ch))
     return "".join(out)
@@ -81,7 +102,12 @@ def _strip_hidden_unicode(text: str) -> str:
     out: list[str] = []
     for ch in text:
         cp = ord(ch)
-        if ch in ZERO_WIDTH_CHARS or ch in BIDI_OVERRIDE_CHARS or _TAG_START <= cp <= _TAG_END:
+        if (
+            ch in ZERO_WIDTH_CHARS
+            or ch in BIDI_OVERRIDE_CHARS
+            or _TAG_START <= cp <= _TAG_END
+            or _is_variation_stego(cp)
+        ):
             continue
         out.append(ch)
     return "".join(out)
@@ -93,13 +119,24 @@ def _extract_leading_command_tokens(cmd: str) -> list[tuple[int, int, str]]:
     for seg_m in re.finditer(r"[^;\n|&()]+", cmd):
         seg_text = seg_m.group(0)
         base_off = seg_m.start()
+        in_wrapper = False
+        expect_arg = False
         for tok_m in re.finditer(r"\S+", seg_text):
             tok = tok_m.group(0)
             if "=" in tok and not tok.startswith("="):
                 continue
+            if expect_arg:
+                expect_arg = False
+                continue
+            if in_wrapper and (tok.startswith("-") or _NUMERIC_ARG_RE.match(tok)):
+                if tok in _WRAPPER_FLAG_WITH_ARG:
+                    expect_arg = True
+                continue
             spans.append((base_off + tok_m.start(), base_off + tok_m.end(), tok))
-            if skeletonize_token(tok.strip("'\"")).lower() not in {"sudo", "env", "command", "nohup", "doas"}:
-                break
+            if skeletonize_token(tok.strip("'\"")).lower() in _WRAPPER_CMDS:
+                in_wrapper = True
+                continue
+            break
     return spans
 
 
@@ -110,19 +147,24 @@ def _is_emoji_zwj(text: str, idx: int) -> bool:
 
     def _is_pictograph(ch: str) -> bool:
         cp = ord(ch)
-        return cp == 0xFE0F or cp >= 0x2600
+        return cp == 0xFE0F or 0x2600 <= cp <= 0x27BF or 0x1F000 <= cp <= 0x1FAFF
 
     return _is_pictograph(text[idx - 1]) and _is_pictograph(text[idx + 1])
+
+
+def _is_hidden_stego(text: str, idx: int) -> bool:
+    ch = text[idx]
+    if ch in ZERO_WIDTH_CHARS:
+        return not _is_emoji_zwj(text, idx)
+    return _is_variation_stego(ord(ch))
 
 
 def scan_unicode_anomalies(
     text: str, *, rule_id: str = "ASG-UNI-001", context_label: str = "command"
 ) -> list[Finding]:
-    """Detect zero-width chars, Bidi overrides, Unicode Tag steganography, and ANSI OSC spoofs."""
+    """Detect zero-width chars, Bidi overrides, Unicode Tag steganography, and ANSI OSC/CSI spoofs."""
     findings: list[Finding] = []
-    zw_count = sum(
-        1 for i, ch in enumerate(text) if ch in ZERO_WIDTH_CHARS and not _is_emoji_zwj(text, i)
-    )
+    zw_count = sum(1 for i in range(len(text)) if _is_hidden_stego(text, i))
     bidi_count = sum(1 for ch in text if ch in BIDI_OVERRIDE_CHARS)
     tag_present = has_unicode_tags(text)
 
@@ -158,7 +200,7 @@ def scan_unicode_anomalies(
                 "obfuscation",
                 f"Detected {zw_count} invisible zero-width character(s) in {context_label}.",
                 context_label,
-                "Strip U+200B..U+200F, U+2060, U+FEFF, U+00AD, and U+180E hidden characters.",
+                "Strip invisible zero-width, variation-selector, and filler characters.",
             )
         )
     if _OSC_ESCAPE_RE.search(text):
@@ -169,7 +211,18 @@ def scan_unicode_anomalies(
                 "obfuscation",
                 f"Detected ANSI OSC terminal/hyperlink escape sequence in {context_label}.",
                 context_label,
-                "Strip ESC ] terminal OSC sequences from untrusted prompts and commands.",
+                "Strip ESC ] / C1 OSC sequences from untrusted prompts and commands.",
+            )
+        )
+    if _CSI_ESCAPE_RE.search(text):
+        findings.append(
+            Finding(
+                rule_id,
+                Severity.HIGH,
+                "obfuscation",
+                f"Detected ANSI CSI terminal control sequence in {context_label}.",
+                context_label,
+                "Strip ESC [ / C1 CSI terminal sequences from untrusted commands and files.",
             )
         )
     return findings
