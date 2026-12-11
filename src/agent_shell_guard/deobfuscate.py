@@ -27,8 +27,13 @@ _HEREDOC_SHELL_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:(?:sudo|env|command|nohup|setsid|doas)\s+)*"
     r"(?:[\w./-]+/)?(?:sh|bash|zsh|dash|ksh|ash)\b"
 )
+_HEREDOC_PYTHON_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:(?:sudo|env|command|nohup|setsid|doas)\s+)*"
+    r"(?:[\w./-]+/)?python(?:\d+(?:\.\d+)*)?\b"
+)
 _HEREDOC_REDIR_RE = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*['\"]?([^\s'\"|;&<>]+)['\"]?")
-_LITERAL_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=([^\s;&|]+)$")
+_LITERAL_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
+_DECL_PREFIXES = frozenset({"export", "local", "readonly", "declare", "typeset"})
 _RESERVED_VARS = frozenset({"HOME", "PATH", "USER", "PWD", "OLDPWD", "SHELL", "IFS", "TERM", "TMPDIR"})
 _IFS_RE = re.compile(r"\$\{IFS\}|\$IFS(?![A-Za-z0-9_])")
 _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
@@ -190,24 +195,29 @@ def expand_ifs_and_simple_vars(command: str) -> str:
 
     expanded = _replace_outside_single_quotes(command, _ifs_sub)
 
-    # Collect simple top-level literal assignments like `a=rm; b=/etc`.
+    # Collect simple top-level literal assignments like `a=rm; export b="/etc"`.
     env: dict[str, str] = {}
     for piece in re.split(r"[;\n]|&&|\|\|", expanded):
         part = piece.strip()
         if not part:
             continue
-        for tok in part.split():
+        try:
+            toks = shlex.split(part, posix=True)
+        except ValueError:
+            toks = part.split()
+        idx = 0
+        has_decl = bool(toks and toks[0] in _DECL_PREFIXES)
+        if has_decl:
+            idx = 1
+            while idx < len(toks) and toks[idx].startswith("-"):
+                idx += 1
+        for tok in toks[idx:]:
             m = _LITERAL_ASSIGN_RE.match(tok)
             if not m:
                 break
-            name, raw_val = m.group(1), m.group(2)
-            if name in _RESERVED_VARS or "$" in raw_val or "`" in raw_val:
+            name, val = m.group(1), m.group(2)
+            if name in _RESERVED_VARS or "$" in val or "`" in val:
                 continue
-            try:
-                unquoted = shlex.split(raw_val, posix=True)
-                val = unquoted[0] if len(unquoted) == 1 else raw_val.strip("'\"")
-            except ValueError:
-                val = raw_val.strip("'\"")
             if len(val) <= 128 and len(env) < _MAX_FOLDED_VARS:
                 env[name] = val
 
@@ -246,6 +256,7 @@ def extract_heredocs(command: str) -> HeredocResult:
         if not matches:
             continue
         is_shell = bool(_HEREDOC_SHELL_RE.search(line))
+        is_python = bool(_HEREDOC_PYTHON_RE.search(cleaned_for_match))
         redir_targets = [m.group(1) for m in _HEREDOC_REDIR_RE.finditer(cleaned_for_match)]
 
         for m in matches:
@@ -264,6 +275,8 @@ def extract_heredocs(command: str) -> HeredocResult:
                 continue
             if is_shell:
                 exec_bodies.append(body)
+            elif is_python:
+                inline_files[f"<heredoc:python:{len(inline_files)}>.py"] = body
             for tgt in redir_targets:
                 inline_files[tgt] = body
                 inline_files[os.path.basename(tgt)] = body

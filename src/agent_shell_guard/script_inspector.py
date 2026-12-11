@@ -321,7 +321,7 @@ def collect_referenced_python_scripts(
 ) -> list[tuple[str, str]]:
     """Collect (label, python_source) payloads for inline/heredoc/on-disk `.py` executions."""
     targets = [t for seg in segments if (t := _extract_python_script_arg(seg))]
-    return _collect_from_targets(
+    found = _collect_from_targets(
         targets,
         inline_files=inline_files,
         inspect_disk=inspect_disk,
@@ -329,6 +329,11 @@ def collect_referenced_python_scripts(
         seen_inline=seen_inline,
         base_dir=base_dir,
     )
+    for key, body in inline_files.items():
+        if key.startswith("<heredoc:python:") and key not in seen_inline:
+            seen_inline.add(key)
+            found.append((key, body))
+    return found
 
 
 def extract_file_write_info(payload: dict[str, Any]) -> tuple[str, str] | None:
