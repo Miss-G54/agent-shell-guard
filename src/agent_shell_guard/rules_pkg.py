@@ -25,7 +25,17 @@ _PKG_MANAGERS = frozenset({
     "go",
 })
 _INSTALL_SUBCMDS = frozenset({"install", "add", "i", "exec", "dlx", "run", "tool", "pip"})
-_INDEX_FLAGS = frozenset({"--index-url", "-i", "--extra-index-url", "--registry", "--default-index"})
+_INDEX_FLAGS = frozenset({
+    "--index-url",
+    "-i",
+    "--index",
+    "--extra-index-url",
+    "--registry",
+    "--default-index",
+    "--find-links",
+    "-f",
+})
+_PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?$")
 _VCS_URL_RE = re.compile(r"^(?:git\+)?(https?|ssh|ftp)://", re.IGNORECASE)
 _COMMIT_SHA_PIN_RE = re.compile(r"@[0-9a-fA-F]{40}(?:[#?].*)?$")
 _ARCHIVE_EXTS = (".whl", ".tgz", ".tar.gz", ".tar.bz2", ".tar.xz", ".zip")
@@ -66,15 +76,69 @@ def _is_raw_ip_remote(url: str) -> bool:
 def _normalize_pkg_invocation(seg: ParsedSegment) -> tuple[str, tuple[str, ...]]:
     prog = seg.executable.lower()
     args = seg.args
-    # Handle `python -m pip ...` / `python3 -m pip ...`
     if (
-        prog in ("python", "python3")
+        _PYTHON_BIN_RE.match(prog)
         and len(args) >= 2
         and args[0] == "-m"
-        and args[1] in ("pip", "pip3", "uv")
+        and args[1] in ("pip", "pip3", "uv", "pipx")
     ):
         return args[1], args[2:]
     return prog, args
+
+
+def _config_set_finding(prog: str, args: tuple[str, ...], raw: str) -> Finding | None:
+    if len(args) >= 4 and args[0] == "config" and args[1] == "set":
+        key, val = args[2].lower(), args[3]
+    elif prog in ("npm", "pnpm", "yarn") and len(args) >= 3 and args[0] == "set":
+        key, val = args[1].lower(), args[2]
+    else:
+        return None
+    if ("registry" in key or "index-url" in key or "extra-index-url" in key) and (
+        _is_cleartext_remote(val) or _is_raw_ip_remote(val)
+    ):
+        return Finding(
+            "ASG-PKG-001",
+            Severity.CRITICAL,
+            "supply_chain",
+            f"Insecure persistent registry override (`{prog} ... {key} {val}`).",
+            raw,
+            "Use HTTPS on a verified registry hostname instead of HTTP or raw IPs.",
+        )
+    if "trusted-host" in key:
+        host = val.strip().lower().split(":", 1)[0]
+        if host and host not in _LOCAL_HOSTS:
+            return Finding(
+                "ASG-PKG-001",
+                Severity.CRITICAL,
+                "supply_chain",
+                f"Persistent TLS verification bypass (`{prog} config set {key} {val}`).",
+                raw,
+                "Remove non-local `trusted-host` config overrides.",
+            )
+    if "strict-ssl" in key and val.strip().lower() in ("false", "0", "no"):
+        return Finding(
+            "ASG-PKG-001",
+            Severity.CRITICAL,
+            "supply_chain",
+            f"TLS certificate validation disabled (`{prog} set {key} {val}`).",
+            raw,
+            "Keep `strict-ssl` enabled (`true`).",
+        )
+    return None
+
+
+def _extract_pkg_url(candidate: str) -> str:
+    if _VCS_URL_RE.match(candidate):
+        return candidate
+    if "@" in candidate and not candidate.startswith("-"):
+        tail = candidate.rsplit("@", 1)[1]
+        if _VCS_URL_RE.match(tail):
+            return tail
+    return ""
+
+
+def _has_install_subcmd(args: tuple[str, ...]) -> bool:
+    return any(not a.startswith("-") and a in _INSTALL_SUBCMDS for a in args)
 
 
 def check_package_supply_chain(segments: list[ParsedSegment]) -> list[Finding]:
@@ -85,28 +149,12 @@ def check_package_supply_chain(segments: list[ParsedSegment]) -> list[Finding]:
         if prog not in _PKG_MANAGERS or not args:
             continue
 
-        # 1. Persistent registry/index hijacking (`npm config set registry http://...`)
-        if args[0] == "config" and len(args) >= 4 and args[1] == "set":
-            key = args[2].lower()
-            val = args[3]
-            if ("registry" in key or "index-url" in key or "extra-index-url" in key) and (
-                _is_cleartext_remote(val) or _is_raw_ip_remote(val)
-            ):
-                findings.append(
-                    Finding(
-                        "ASG-PKG-001",
-                        Severity.CRITICAL,
-                        "supply_chain",
-                        f"Insecure persistent registry override (`{prog} config set {args[2]} {val}`).",
-                        seg.raw,
-                        "Use HTTPS on a verified registry hostname instead of HTTP or raw IPs.",
-                    )
-                )
-                continue
+        if cfg_hit := _config_set_finding(prog, args, seg.raw):
+            findings.append(cfg_hit)
+            continue
 
-        # Must be an install/exec/runner invocation (npx/bunx/uvx/pipx run directly without 'install')
         is_direct_runner = prog in ("npx", "bunx", "uvx")
-        if not is_direct_runner and args[0] not in _INSTALL_SUBCMDS:
+        if not is_direct_runner and not _has_install_subcmd(args):
             continue
 
         i = 0
@@ -156,8 +204,9 @@ def check_package_supply_chain(segments: list[ParsedSegment]) -> list[Finding]:
                 i += 1
                 continue
 
-            candidate = val if (flag in ("--from", "--git") and val) else tok
-            if _VCS_URL_RE.match(candidate):
+            candidate_raw = val if (flag in ("--from", "--git") and val) else tok
+            candidate = _extract_pkg_url(candidate_raw)
+            if candidate:
                 if _is_cleartext_remote(candidate) or _is_raw_ip_remote(candidate):
                     findings.append(
                         Finding(
