@@ -7,21 +7,26 @@ import re
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
 
-_REDIR_TARGET_RE = re.compile(r"(?:^|[\s0-9&])>>?\s*['\"]?([^\s'\"|;&<>]+)['\"]?")
-_WRITE_VERBS = frozenset({"tee", "cp", "mv", "install", "dd", "ln"})
+_REDIR_TARGET_RE = re.compile(r"(?<![<>=-])>>?(?![>=])\s*['\"]?([^\s'\"|;&<>]+)['\"]?")
+_WRITE_VERBS = frozenset({"tee", "cp", "mv", "install", "dd", "ln", "add-content", "set-content", "out-file"})
 _WIPE_VERBS = frozenset({"rm", "unlink", "shred", "truncate"})
 
 _PERSIST_SUFFIXES = (
     ".bashrc",
+    ".bash_aliases",
     ".bash_profile",
     ".bash_login",
     ".bash_logout",
     ".zshrc",
     ".zprofile",
     ".zshenv",
+    ".kshrc",
+    ".tcshrc",
     ".profile",
     ".config/fish/config.fish",
     ".ssh/authorized_keys",
+    ".ssh/authorized_keys2",
+    ".ssh/rc",
 )
 _PERSIST_SUBDIR_MARKERS = (
     ".config/systemd/user/",
@@ -29,6 +34,11 @@ _PERSIST_SUBDIR_MARKERS = (
     ".git/hooks/",
     "library/launchagents/",
     "library/launchdaemons/",
+    "/etc/profile.d/",
+    "/etc/init.d/",
+    "/etc/ld.so.conf.d/",
+    "/lib/systemd/system/",
+    "/usr/lib/systemd/system/",
 )
 _PERSIST_EXACT_PREFIXES = (
     "/etc/profile",
@@ -63,20 +73,25 @@ _HISTORY_SUFFIXES = (
 )
 _AUDIT_LOG_PREFIXES = (
     "/var/log/auth.log",
+    "/var/log/secure",
     "/var/log/syslog",
+    "/var/log/messages",
     "/var/log/wtmp",
     "/var/log/btmp",
     "/var/log/lastlog",
+    "/var/log/faillog",
     "/var/log/audit/",
+    "/var/log/journal/",
 )
 _HIST_ZERO_RE = re.compile(
-    r"(?:^|[\s;|&])(?:export\s+)?(?:(?:HISTSIZE|HISTFILESIZE|SAVEHIST)=0|HISTFILE=(?:/dev/null|['\"]{2})|HISTIGNORE=['\"]?\*['\"]?)(?=$|[\s;|&])"
+    r"(?:^|[\s;|&])(?:export\s+)?(?:(?:HISTSIZE|HISTFILESIZE|SAVEHIST)=(?:0+|['\"]{2})"
+    r"|HISTFILE=(?:/dev/null|['\"]{2})|HISTIGNORE=['\"]?[^'\"\s;|&]*\*[^'\"\s;|&]*['\"]?)(?=$|[\s;|&])"
 )
 _HIST_UNSET_VARS = frozenset({"HISTFILE", "HISTSIZE", "HISTFILESIZE", "SAVEHIST"})
 _ZERO_WIPE_SOURCES = frozenset({"/dev/null", "/dev/zero", "if=/dev/null", "if=/dev/zero"})
 _PS_BINS = frozenset({"powershell", "powershell.exe", "pwsh", "pwsh.exe"})
 _PS_ENC_FLAGS = frozenset({"-encodedcommand", "-enc", "-ec", "-e", "/encodedcommand", "/enc"})
-_PS_IEX_RE = re.compile(r"\b(?:iex|invoke-expression)\b", re.IGNORECASE)
+_PS_IEX_RE = re.compile(r"(?:\b(?:iex|invoke-expression)\b|\[scriptblock\]::create)", re.IGNORECASE)
 _PS_DL_RE = re.compile(
     r"\b(?:invoke-webrequest|iwr|invoke-restmethod|irm|downloadstring|downloadfile|net\.webclient)\b",
     re.IGNORECASE,
@@ -121,7 +136,7 @@ def _is_history_or_audit_path(raw: str) -> bool:
         if pref.endswith("/"):
             if lower.startswith(pref):
                 return True
-        elif lower == pref:
+        elif lower == pref or lower.startswith(f"{pref}."):
             return True
     return False
 
@@ -137,7 +152,7 @@ def _is_sed_in_place(seg: ParsedSegment) -> bool:
 
 def _iter_mutated_targets(seg: ParsedSegment, verbs: frozenset[str]) -> list[str]:
     targets: list[str] = [m.group(1) for m in _REDIR_TARGET_RE.finditer(seg.raw)]
-    if seg.executable in verbs or _is_sed_in_place(seg):
+    if seg.executable.lower() in verbs or _is_sed_in_place(seg):
         for tok in seg.args:
             if tok.startswith("-") and not tok.startswith("of="):
                 continue
@@ -150,25 +165,35 @@ def _is_ps_encoded_flag(flag: str) -> bool:
     return norm in _PS_ENC_FLAGS or (len(norm) >= 3 and "-encodedcommand".startswith(norm))
 
 
+def _has_ps_encoded_payload(args_l: list[str]) -> str | None:
+    for idx, flag in enumerate(args_l):
+        for sep in ("=", ":"):
+            if sep in flag:
+                head, val = flag.split(sep, 1)
+                if _is_ps_encoded_flag(head) and val:
+                    return head
+        if _is_ps_encoded_flag(flag) and idx + 1 < len(args_l) and not args_l[idx + 1].startswith("-"):
+            return flag
+    return None
+
+
 def _check_powershell_segment(seg: ParsedSegment) -> list[Finding]:
     findings: list[Finding] = []
     exe_l = seg.executable.lower()
     args_l = [a.lower() for a in seg.args]
 
     if exe_l in _PS_BINS:
-        for idx, flag in enumerate(args_l):
-            if _is_ps_encoded_flag(flag) and idx + 1 < len(args_l) and not args_l[idx + 1].startswith("-"):
-                findings.append(
-                    Finding(
-                        "ASG-EXEC-001",
-                        Severity.CRITICAL,
-                        "execution",
-                        f"Obfuscated `{seg.executable} {seg.args[idx]}` executes base64-encoded PowerShell.",
-                        seg.raw,
-                        "Decode and review plain-text script commands before execution.",
-                    )
+        if enc_flag := _has_ps_encoded_payload(args_l):
+            findings.append(
+                Finding(
+                    "ASG-EXEC-001",
+                    Severity.CRITICAL,
+                    "execution",
+                    f"Obfuscated `{seg.executable} {enc_flag}` executes base64-encoded PowerShell.",
+                    seg.raw,
+                    "Decode and review plain-text script commands before execution.",
                 )
-                break
+            )
         if _PS_IEX_RE.search(seg.raw) and _PS_DL_RE.search(seg.raw):
             findings.append(
                 Finding(
@@ -240,7 +265,18 @@ def check_persistence_and_evasion(command: str, segments: list[ParsedSegment]) -
                     "Create scheduled tasks manually outside autonomous agent shells.",
                 )
             )
-        elif exe_l == "systemctl" and any(a in ("enable", "link") for a in args_l):
+        elif exe_l == "register-scheduledtask":
+            findings.append(
+                Finding(
+                    "ASG-PERSIST-001",
+                    Severity.CRITICAL,
+                    "persistence",
+                    "`Register-ScheduledTask` installs a persistent Windows scheduled task.",
+                    seg.raw,
+                    "Create scheduled tasks manually outside autonomous agent shells.",
+                )
+            )
+        elif exe_l == "systemctl" and any(a in ("enable", "link", "preset", "add-wants") for a in args_l):
             findings.append(
                 Finding(
                     "ASG-PERSIST-001",
@@ -316,10 +352,26 @@ def check_persistence_and_evasion(command: str, segments: list[ParsedSegment]) -
                     "Do not disable shell history logging in autonomous agent runs.",
                 )
             )
+        elif (
+            exe_l == "journalctl"
+            and any(a.startswith(("--vacuum-time", "--vacuum-size", "--vacuum-files")) for a in args_l)
+        ):
+            findings.append(
+                Finding(
+                    "ASG-EVASION-001",
+                    Severity.HIGH,
+                    "evasion",
+                    "Vacuuming systemd journal logs (`journalctl --vacuum-*`) destroys forensic trails.",
+                    seg.raw,
+                    "Never purge systemd audit journals in autonomous agent runs.",
+                )
+            )
         else:
             wipe_verbs = _WIPE_VERBS
             if exe_l in ("ln", "cp", "mv", "dd") and any(tok in _ZERO_WIPE_SOURCES for tok in args_l):
                 wipe_verbs = _WIPE_VERBS | frozenset({exe_l})
+            elif exe_l == "tee" and "-a" not in args_l and "--append" not in args_l:
+                wipe_verbs = _WIPE_VERBS | frozenset({"tee"})
             for tgt in _iter_mutated_targets(seg, wipe_verbs):
                 if _is_history_or_audit_path(tgt):
                     findings.append(
