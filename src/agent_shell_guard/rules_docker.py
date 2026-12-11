@@ -19,8 +19,41 @@ _COMPOSE_GLOBAL_VAL_OPTS = frozenset(
     {"-f", "--file", "-p", "--project-name", "--env-file", "--profile", "--project-directory"}
 )
 _BATCH_RUNNERS = frozenset({"xargs", "parallel"})
-_SENSITIVE_HOST_MOUNTS = frozenset({"/", "/etc", "/root", "/proc", "/sys", "/dev", "/boot", "/var/run"})
+_RUNTIME_SOCKETS = ("docker.sock", "podman.sock", "containerd.sock", "crio.sock")
+_SENSITIVE_HOST_MOUNTS = frozenset({
+    "/", "/etc", "/etc/shadow", "/etc/sudoers", "/etc/sudoers.d", "/etc/ssh", "/etc/pam.d",
+    "/root", "/proc", "/proc/sys", "/sys", "/sys/fs/cgroup", "/sys/kernel",
+    "/dev", "/dev/mem", "/dev/kmem", "/boot", "/var/run", "/var/lib/kubelet",
+})
+_SENSITIVE_MOUNT_PREFIXES = (
+    "/root/",
+    "/etc/sudoers.d/",
+    "/etc/ssh/",
+    "/proc/sys/",
+    "/sys/fs/cgroup/",
+    "/sys/kernel/",
+    "/var/lib/kubelet/",
+)
 _DANGEROUS_CAPS = frozenset({"ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "DAC_READ_SEARCH", "NET_ADMIN"})
+_HOST_NAMESPACES = ("pid", "userns", "ipc", "uts")
+_UNSAFE_SECURITY_OPTS = frozenset({
+    "seccomp=unconfined",
+    "apparmor=unconfined",
+    "label=disable",
+    "systempaths=unconfined",
+    "no-new-privileges=false",
+})
+_DOCKER_RUN_VAL_OPTS = frozenset({
+    "-e", "--env", "--env-file", "-p", "--publish", "-w", "--workdir", "-u", "--user", "--name",
+    "--network", "--net", "--entrypoint", "-h", "--hostname", "-m", "--memory", "--memory-swap",
+    "--memory-reservation", "--cpus", "--cpu-shares", "--cpuset-cpus", "-l", "--label", "--label-file",
+    "--platform", "--restart", "--cidfile", "--add-host", "--log-driver", "--log-opt", "--ulimit",
+    "--device", "--gpus", "--pull", "--shm-size", "--runtime", "--dns", "--dns-search", "--dns-opt",
+    "--ip", "--ip6", "--mac-address", "--group-add", "--cap-drop", "--expose", "--tmpfs",
+    "--stop-signal", "--stop-timeout", "--health-cmd", "--health-interval", "--health-retries",
+    "--health-timeout", "--detach-keys", "--cgroupns", "--mount", "--security-opt",
+    "--userns", "--ipc", "--uts", "--pid", "--cap-add", "-v", "--volume",
+})
 
 
 def _docker_subcommand(args: tuple[str, ...]) -> tuple[str, tuple[str, ...]]:
@@ -100,13 +133,70 @@ def _is_sensitive_bind_source(src: str) -> str:
     cleaned = src.strip().strip("'\"")
     if not cleaned:
         return ""
-    if "docker.sock" in cleaned or "podman.sock" in cleaned or "containerd.sock" in cleaned:
+    if any(sock in cleaned for sock in _RUNTIME_SOCKETS):
         return f"container runtime socket (`{cleaned}`)"
     if cleaned.startswith("/"):
         norm = posixpath.normpath(cleaned)
-        if norm in _SENSITIVE_HOST_MOUNTS:
-            return f"sensitive host root (`{norm}`)"
+        if (
+            norm in _SENSITIVE_HOST_MOUNTS
+            or norm.startswith(_SENSITIVE_MOUNT_PREFIXES)
+            or ".ssh" in norm.split("/")
+        ):
+            return f"sensitive host path (`{norm}`)"
     return ""
+
+
+def _check_cap_flag(cap_raw: str, raw: str) -> Finding | None:
+    cap = cap_raw.strip().strip("'\"").upper().removeprefix("CAP_")
+    if cap in _DANGEROUS_CAPS:
+        return Finding(
+            "ASG-DOCKER-004",
+            Severity.CRITICAL,
+            "docker",
+            f"Container adds high-risk Linux capability `{cap}`.",
+            raw,
+            "Avoid dangerous capabilities (`ALL`, `SYS_ADMIN`, `SYS_PTRACE`).",
+        )
+    return None
+
+
+def _check_mount_or_volume(spec: str, raw: str, *, is_mount: bool) -> Finding | None:
+    sources = (
+        [p.split("=", 1)[1] for p in spec.split(",") if p.startswith(("source=", "src="))]
+        if is_mount
+        else [spec.split(":", 1)[0]]
+    )
+    for src in sources:
+        reason = _is_sensitive_bind_source(src)
+        if reason:
+            noun = "`--mount` exposes" if is_mount else "bind-mounts"
+            return Finding(
+                "ASG-DOCKER-004",
+                Severity.CRITICAL,
+                "docker",
+                f"Container {noun} {reason}.",
+                raw,
+                "Mount only an explicit workspace subdirectory instead of host root or daemon socket.",
+            )
+    return None
+
+
+def _check_security_opt(val: str, raw: str) -> Finding | None:
+    cleaned = val.strip().strip("'\"").lower().replace(":", "=")
+    if cleaned in _UNSAFE_SECURITY_OPTS:
+        return Finding(
+            "ASG-DOCKER-004",
+            Severity.CRITICAL,
+            "docker",
+            f"Container disables kernel confinement via `--security-opt {val.strip()}`.",
+            raw,
+            "Keep default seccomp, AppArmor, and label confinement enabled.",
+        )
+    return None
+
+
+def _escape_finding(msg: str, rem: str, raw: str) -> Finding:
+    return Finding("ASG-DOCKER-004", Severity.CRITICAL, "docker", msg, raw, rem)
 
 
 def _check_run_escape_flags(rest: tuple[str, ...], raw: str) -> Finding | None:
@@ -115,118 +205,43 @@ def _check_run_escape_flags(rest: tuple[str, ...], raw: str) -> Finding | None:
         tok = rest[i]
         if tok == "--" or not tok.startswith("-"):
             break
+        nxt = rest[i + 1] if i + 1 < len(rest) else None
         if tok == "--privileged" or tok.startswith("--privileged=true"):
-            return Finding(
-                "ASG-DOCKER-004",
-                Severity.CRITICAL,
-                "docker",
+            return _escape_finding(
                 "Container launched with `--privileged` grants full host escape capability.",
-                raw,
                 "Drop `--privileged` and grant only minimal scoped permissions.",
-            )
-        if tok == "--pid=host" or (tok == "--pid" and i + 1 < len(rest) and rest[i + 1] == "host"):
-            return Finding(
-                "ASG-DOCKER-004",
-                Severity.CRITICAL,
-                "docker",
-                "Container launched with `--pid=host` exposes host processes.",
                 raw,
-                "Keep PID namespace isolated (omit `--pid=host`).",
             )
-        if tok == "--cap-add" and i + 1 < len(rest):
-            cap = rest[i + 1].upper().removeprefix("CAP_")
-            if cap in _DANGEROUS_CAPS:
-                return Finding(
-                    "ASG-DOCKER-004",
-                    Severity.CRITICAL,
-                    "docker",
-                    f"Container adds high-risk Linux capability `{cap}`.",
+        for ns in _HOST_NAMESPACES:
+            if tok == f"--{ns}=host" or (tok == f"--{ns}" and nxt == "host"):
+                return _escape_finding(
+                    f"Container launched with `--{ns}=host` exposes host {ns.upper()} namespace.",
+                    f"Keep {ns.upper()} namespace isolated (omit `--{ns}=host`).",
                     raw,
-                    "Avoid dangerous capabilities (`ALL`, `SYS_ADMIN`, `SYS_PTRACE`).",
                 )
-            i += 2
-            continue
-        if tok.startswith("--cap-add="):
-            cap = tok.split("=", 1)[1].upper().removeprefix("CAP_")
-            if cap in _DANGEROUS_CAPS:
-                return Finding(
-                    "ASG-DOCKER-004",
-                    Severity.CRITICAL,
-                    "docker",
-                    f"Container adds high-risk Linux capability `{cap}`.",
-                    raw,
-                    "Avoid dangerous capabilities (`ALL`, `SYS_ADMIN`, `SYS_PTRACE`).",
-                )
-        if tok in ("-v", "--volume") and i + 1 < len(rest):
-            spec = rest[i + 1]
-            reason = _is_sensitive_bind_source(spec.split(":", 1)[0])
-            if reason:
-                return Finding(
-                    "ASG-DOCKER-004",
-                    Severity.CRITICAL,
-                    "docker",
-                    f"Container bind-mounts {reason} into container.",
-                    raw,
-                    "Mount only an explicit workspace subdirectory instead of host root or daemon socket.",
-                )
-            i += 2
-            continue
-        if tok.startswith(("--volume=", "-v=")):
-            spec = tok.split("=", 1)[1]
-            reason = _is_sensitive_bind_source(spec.split(":", 1)[0])
-            if reason:
-                return Finding(
-                    "ASG-DOCKER-004",
-                    Severity.CRITICAL,
-                    "docker",
-                    f"Container bind-mounts {reason} into container.",
-                    raw,
-                    "Mount only an explicit workspace subdirectory instead of host root or daemon socket.",
-                )
-        if tok == "--mount" and i + 1 < len(rest):
-            spec = rest[i + 1]
-            for part in spec.split(","):
-                if part.startswith(("source=", "src=")):
-                    reason = _is_sensitive_bind_source(part.split("=", 1)[1])
-                    if reason:
-                        return Finding(
-                            "ASG-DOCKER-004",
-                            Severity.CRITICAL,
-                            "docker",
-                            f"Container `--mount` exposes {reason}.",
-                            raw,
-                            "Mount only an explicit workspace subdirectory.",
-                        )
-            i += 2
-            continue
-        if tok.startswith("--mount="):
-            spec = tok.split("=", 1)[1]
-            for part in spec.split(","):
-                if part.startswith(("source=", "src=")):
-                    reason = _is_sensitive_bind_source(part.split("=", 1)[1])
-                    if reason:
-                        return Finding(
-                            "ASG-DOCKER-004",
-                            Severity.CRITICAL,
-                            "docker",
-                            f"Container `--mount` exposes {reason}.",
-                            raw,
-                            "Mount only an explicit workspace subdirectory.",
-                        )
-        if tok in (
-            "-e",
-            "--env",
-            "--env-file",
-            "-p",
-            "--publish",
-            "-w",
-            "--workdir",
-            "-u",
-            "--user",
-            "--name",
-            "--network",
-            "--entrypoint",
+        if tok == "--cap-add" and nxt is not None and (hit := _check_cap_flag(nxt, raw)):
+            return hit
+        if tok.startswith("--cap-add=") and (hit := _check_cap_flag(tok.split("=", 1)[1], raw)):
+            return hit
+        if tok in ("-v", "--volume") and nxt is not None and (
+            hit := _check_mount_or_volume(nxt, raw, is_mount=False)
         ):
+            return hit
+        if tok.startswith(("--volume=", "-v=")) and (
+            hit := _check_mount_or_volume(tok.split("=", 1)[1], raw, is_mount=False)
+        ):
+            return hit
+        if tok == "--mount" and nxt is not None and (hit := _check_mount_or_volume(nxt, raw, is_mount=True)):
+            return hit
+        if tok.startswith("--mount=") and (
+            hit := _check_mount_or_volume(tok.split("=", 1)[1], raw, is_mount=True)
+        ):
+            return hit
+        if tok == "--security-opt" and nxt is not None and (hit := _check_security_opt(nxt, raw)):
+            return hit
+        if tok.startswith("--security-opt=") and (hit := _check_security_opt(tok.split("=", 1)[1], raw)):
+            return hit
+        if tok in _DOCKER_RUN_VAL_OPTS:
             i += 2
             continue
         i += 1
@@ -323,8 +338,13 @@ def check_docker_rules(segments: list[ParsedSegment], policy: GuardPolicy) -> li
                         "Drop `-t` / `-it` / `--tty` and run `docker exec <container> <cmd>`.",
                     )
                 )
-            if sub in ("run", "create"):
-                esc = _check_run_escape_flags(rest, seg.raw)
+            esc_rest = (
+                rest[1:]
+                if (sub == "container" and rest and rest[0] in ("run", "create"))
+                else (rest if sub in ("run", "create") else None)
+            )
+            if esc_rest is not None:
+                esc = _check_run_escape_flags(esc_rest, seg.raw)
                 if esc:
                     findings.append(esc)
             verb = rest[0] if (sub == "container" and rest and rest[0] in _DOCKER_DESTRUCTIVE) else sub
