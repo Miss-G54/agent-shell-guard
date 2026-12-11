@@ -36,12 +36,15 @@ _SUBSHELL_EXEC_BINS = _SHELL_INTERPRETERS | frozenset({"eval", "source", "."})
 _SECRET_READERS = frozenset(
     {"cat", "head", "tail", "less", "more", "tac", "nl", "base64", "xxd", "gzip", "tar", "cp"}
 )
+_VAULT_READERS = _SECRET_READERS | frozenset(
+    {"strings", "tr", "grep", "rg", "awk", "sed", "od", "hexdump", "cut", "tee"}
+)
 _ENV_DUMP_BINS = frozenset({"env", "printenv", "set"})
 _PS_LIST_BINS = frozenset({"get-childitem", "gci", "dir", "ls"})
 _PS_ENV_DRIVE_RE = re.compile(r"(?:^|[\s'\"])env:(?:$|[\s'\"\\/|])", re.IGNORECASE)
 
 # Boundary allows closing subshell parens, backticks, commas, semicolons, and URL/query delimiters.
-_BOUND_START = r"(?:^|[\s=@:'\"/(])"
+_BOUND_START = r"(?:^|[\s=@:'\"/(<])"
 _BOUND_END = r"(?:$|[\s'\":)&;,}\]])"
 _ENV_FILE_PAT = r"\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[A-Za-z0-9_-]+)?"
 _VAULT_PATHS_PAT = (
@@ -52,6 +55,9 @@ _VAULT_PATHS_PAT = (
     r"|\.docker/config\.json"
     r"|\.gnupg/private-keys"
     r"|/etc/g?shadow"
+    r"|/etc/sudoers(?:\.d/[^\s'\":)&;]+)?"
+    r"|/proc/(?:self|thread-self|\d+)/environ"
+    r"|(?:/var)?/run/secrets/[^\s'\":)&;]+"
     r"|\.netrc"
     r"|\.pgpass"
     r"|\.pypirc"
@@ -81,6 +87,13 @@ _INTERACTIVE_BINS = frozenset({"vim", "vi", "nvim", "nano", "less", "more", "hto
 
 def _is_shell_interpreter(exe: str) -> bool:
     return exe in _SHELL_INTERPRETERS or bool(_PYTHON_BIN_RE.match(exe))
+
+
+def _reads_sensitive_target(seg: ParsedSegment) -> bool:
+    return bool(
+        (seg.executable in _SECRET_READERS and _SECRET_PATH_RE.search(seg.raw))
+        or (seg.executable in _VAULT_READERS and _GLOBAL_VAULT_RE.search(seg.raw))
+    )
 
 
 def _is_decoder_stage(seg: ParsedSegment) -> str:
@@ -182,7 +195,7 @@ def _check_pipe_chains(segments: list[ParsedSegment]) -> list[Finding]:
                 )
             )
         sec_src = next(
-            (s for s in chain[:-1] if s.executable in _SECRET_READERS and _SECRET_PATH_RE.search(s.raw)),
+            (s for s in chain[:-1] if _reads_sensitive_target(s)),
             None,
         )
         if sec_src is not None and sink_dst is not None and chain.index(sec_src) < chain.index(sink_dst):
@@ -318,7 +331,7 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
         s.is_subshell
         and (
             _is_env_source(s)
-            or (s.executable in _SECRET_READERS and bool(_SECRET_PATH_RE.search(s.raw)))
+            or _reads_sensitive_target(s)
         )
         for s in segments
     )
@@ -391,7 +404,7 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
                         "Never upload credential or token config files to GitHub Gists.",
                     )
                 )
-        elif seg.executable in _SECRET_READERS and _GLOBAL_VAULT_RE.search(seg.raw):
+        elif seg.executable in _VAULT_READERS and _GLOBAL_VAULT_RE.search(seg.raw):
             findings.append(
                 Finding(
                     "ASG-SEC-002",
