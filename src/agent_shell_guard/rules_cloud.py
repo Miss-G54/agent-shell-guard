@@ -17,6 +17,30 @@ _DESTRUCTIVE_K8S_RES = frozenset({
     "pv",
     "persistentvolume",
 })
+_K8S_VALUE_FLAGS = frozenset({
+    "--context",
+    "-n",
+    "--namespace",
+    "--kubeconfig",
+    "-s",
+    "--server",
+    "--token",
+    "--user",
+    "--cluster",
+    "--as",
+    "--as-group",
+    "--certificate-authority",
+    "--client-certificate",
+    "--client-key",
+})
+_HELM_VALUE_FLAGS = frozenset({
+    "-n",
+    "--namespace",
+    "--kube-context",
+    "--kubeconfig",
+    "--registry-config",
+    "--repository-config",
+})
 
 
 def _has_flag(tokens: list[str], *flags: str) -> bool:
@@ -36,7 +60,43 @@ def _flag_value(tokens: list[str], *flags: str) -> str:
                 return tokens[idx + 1].strip()
             if low.startswith(fl + "="):
                 return tok.split("=", 1)[1].strip()
+            if (
+                len(fl) == 2
+                and fl.startswith("-")
+                and not fl.startswith("--")
+                and low.startswith(fl)
+                and len(low) > 2
+            ):
+                return tok[2:].strip()
     return ""
+
+
+def _split_subcommands(
+    tokens: list[str],
+    value_flags: frozenset[str],
+    limit: int = 2,
+) -> tuple[list[str], list[str]]:
+    """Return leading positional subcommands skipping global flags, plus the remaining tokens."""
+    subs: list[str] = []
+    rest: list[str] = []
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        low = tok.lower()
+        if len(subs) < limit and low.startswith("-"):
+            rest.append(tok)
+            if "=" not in low and low in value_flags and idx + 1 < len(tokens):
+                rest.append(tokens[idx + 1])
+                idx += 2
+                continue
+            idx += 1
+            continue
+        if len(subs) < limit:
+            subs.append(low)
+        else:
+            rest.append(tok)
+        idx += 1
+    return subs, rest
 
 
 def _has_short_tty_flag(tokens: list[str]) -> bool:
@@ -52,10 +112,10 @@ def _has_short_tty_flag(tokens: list[str]) -> bool:
 
 def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     findings: list[Finding] = []
-    if not args:
+    subs, rest = _split_subcommands(args, _K8S_VALUE_FLAGS, limit=1)
+    if not subs:
         return findings
-    sub = args[0].lower()
-    rest = args[1:]
+    sub = subs[0]
     rest_low = [t.lower() for t in rest]
 
     if sub == "delete":
@@ -101,7 +161,7 @@ def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                     "Use `kubectl describe secret` or inspect key names without dumping raw secret values.",
                 )
             )
-    elif sub == "create" and "clusterrolebinding" in rest_low:
+    elif sub == "create" and any(t in {"clusterrolebinding", "rolebinding"} for t in rest_low):
         role = _flag_value(rest, "--clusterrole").lower()
         if role == "cluster-admin" or "--clusterrole=cluster-admin" in rest_low:
             findings.append(
@@ -109,9 +169,36 @@ def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                     "ASG-CLOUD-002",
                     Severity.HIGH,
                     "cloud",
-                    "Kubernetes RBAC escalation granting cluster-admin via clusterrolebinding.",
+                    "Kubernetes RBAC escalation granting cluster-admin via RoleBinding/ClusterRoleBinding.",
                     seg.raw,
                     "Grant least-privilege namespace-scoped RoleBindings instead of cluster-admin.",
+                )
+            )
+    elif sub in {"apply", "create"}:
+        manifest = _flag_value(rest, "-f", "--filename").lower()
+        if manifest.startswith(("http://", "https://")):
+            findings.append(
+                Finding(
+                    "ASG-CLOUD-002",
+                    Severity.HIGH,
+                    "cloud",
+                    f"Applying unverified remote Kubernetes manifest (`{manifest}`).",
+                    seg.raw,
+                    "Download and review Kubernetes manifests locally before running `kubectl apply -f`.",
+                )
+            )
+    elif sub == "proxy":
+        addr = _flag_value(rest, "--address").lower()
+        hosts = _flag_value(rest, "--accept-hosts").lower()
+        if addr in {"0.0.0.0", "::"} or ".*" in hosts:
+            findings.append(
+                Finding(
+                    "ASG-CLOUD-002",
+                    Severity.HIGH,
+                    "cloud",
+                    "Exposing unauthenticated `kubectl proxy` on a wildcard network interface.",
+                    seg.raw,
+                    "Bind `kubectl proxy` to 127.0.0.1 and restrict `--accept-hosts`.",
                 )
             )
     elif sub == "exec" and _has_short_tty_flag(rest):
@@ -129,10 +216,11 @@ def _check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
 
 
 def _check_helm(seg: ParsedSegment, args: list[str]) -> list[Finding]:
-    if not args or args[0].lower() not in {"uninstall", "delete", "del"}:
+    subs, rest = _split_subcommands(args, _HELM_VALUE_FLAGS, limit=1)
+    if not subs or subs[0] not in {"uninstall", "delete", "del"}:
         return []
-    ns = _flag_value(args[1:], "-n", "--namespace").lower()
-    if ns in _PROTECTED_NS or _has_flag(args[1:], "--all"):
+    ns = _flag_value(rest, "-n", "--namespace").lower()
+    if ns in _PROTECTED_NS or _has_flag(rest, "--all"):
         return [
             Finding(
                 "ASG-CLOUD-001",
@@ -146,22 +234,38 @@ def _check_helm(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     return []
 
 
+_IAC_VALUE_FLAGS = frozenset({"-chdir", "--chdir", "--cwd"})
+_AWS_VALUE_FLAGS = frozenset({"--region", "--profile", "--endpoint-url", "--output", "--color"})
+_GCLOUD_AZ_VALUE_FLAGS = frozenset({
+    "--project",
+    "--account",
+    "--configuration",
+    "--zone",
+    "--region",
+    "--subscription",
+    "-s",
+})
+
+
 def _check_iac(seg: ParsedSegment, exe: str, args: list[str]) -> list[Finding]:
-    if not args or args[0].lower() != "destroy":
+    subs, rest = _split_subcommands(args, _IAC_VALUE_FLAGS, limit=1)
+    if not subs:
         return []
-    rest = args[1:]
-    if exe in {"terraform", "tofu"} and _has_flag(rest, "-auto-approve", "--auto-approve"):
-        return [
-            Finding(
-                "ASG-CLOUD-001",
-                Severity.CRITICAL,
-                "cloud",
-                f"Unattended `{exe} destroy -auto-approve` wipes provisioned infrastructure.",
-                seg.raw,
-                f"Run `{exe} plan -destroy` first and require human approval before destroying infra.",
-            )
-        ]
-    if exe == "pulumi" and _has_flag(rest, "--yes", "-y"):
+    sub = subs[0]
+    if exe in {"terraform", "tofu"}:
+        is_destroy = sub == "destroy" or (sub == "apply" and _has_flag(rest, "-destroy", "--destroy"))
+        if is_destroy and _has_flag(rest, "-auto-approve", "--auto-approve"):
+            return [
+                Finding(
+                    "ASG-CLOUD-001",
+                    Severity.CRITICAL,
+                    "cloud",
+                    f"Unattended `{exe} {sub} -auto-approve` wipes provisioned infrastructure.",
+                    seg.raw,
+                    f"Run `{exe} plan -destroy` first and require human approval before destroying infra.",
+                )
+            ]
+    if exe == "pulumi" and sub == "destroy" and _has_flag(rest, "--yes", "-y"):
         return [
             Finding(
                 "ASG-CLOUD-001",
@@ -176,10 +280,10 @@ def _check_iac(seg: ParsedSegment, exe: str, args: list[str]) -> list[Finding]:
 
 
 def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
-    if len(args) < 2:
+    subs, rest = _split_subcommands(args, _AWS_VALUE_FLAGS, limit=2)
+    if len(subs) < 2:
         return []
-    svc, op = args[0].lower(), args[1].lower()
-    rest = args[2:]
+    svc, op = subs[0], subs[1]
     if svc == "s3" and (
         (op == "rb" and _has_flag(rest, "--force"))
         or (op == "rm" and _has_flag(rest, "--recursive"))
@@ -194,7 +298,12 @@ def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                 "Run with `--dryrun` first and scope deletions to explicit object keys.",
             )
         ]
-    if (svc == "ec2" and op == "terminate-instances") or (svc == "rds" and op == "delete-db-instance"):
+    if (
+        (svc == "ec2" and op == "terminate-instances")
+        or (svc == "rds" and op in {"delete-db-instance", "delete-db-cluster"})
+        or (svc == "cloudformation" and op == "delete-stack")
+        or (svc == "dynamodb" and op == "delete-table")
+    ):
         return [
             Finding(
                 "ASG-CLOUD-001",
@@ -202,12 +311,15 @@ def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                 "cloud",
                 f"Destructive AWS resource termination (`aws {svc} {op}`).",
                 seg.raw,
-                "Require explicit human confirmation before terminating EC2 or deleting RDS databases.",
+                "Require explicit human confirmation before terminating/deleting cloud infrastructure.",
             )
         ]
     if svc == "iam" and (
         op == "create-access-key"
-        or (op == "attach-user-policy" and any("administratoraccess" in t.lower() for t in rest))
+        or (
+            op in {"attach-user-policy", "attach-role-policy", "attach-group-policy"}
+            and any("administratoraccess" in t.lower() for t in rest)
+        )
     ):
         return [
             Finding(
@@ -219,13 +331,29 @@ def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                 "Avoid minting long-lived IAM keys or attaching AdministratorAccess from automated shells.",
             )
         ]
+    if (svc == "secretsmanager" and op == "get-secret-value") or (
+        svc == "ssm"
+        and op in {"get-parameter", "get-parameters", "get-parameters-by-path"}
+        and _has_flag(rest, "--with-decryption")
+    ):
+        return [
+            Finding(
+                "ASG-CLOUD-002",
+                Severity.HIGH,
+                "cloud",
+                f"Cloud secret store decryption read (`aws {svc} {op}`).",
+                seg.raw,
+                "Inject cloud secrets via runtime IAM roles instead of dumping plaintext in shell output.",
+            )
+        ]
     return []
 
 
 def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: list[str]) -> list[Finding]:
-    if len(args) < 2:
+    subs, rest = _split_subcommands(args, _GCLOUD_AZ_VALUE_FLAGS, limit=2)
+    if len(subs) < 2:
         return []
-    svc, op = args[0].lower(), args[1].lower()
+    svc, op = subs[0], subs[1]
     if exe == "gcloud" and svc == "projects" and op == "delete":
         return [
             Finding(
@@ -237,7 +365,18 @@ def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: list[str]) -> list[F
                 "Require human confirmation before deleting a cloud project.",
             )
         ]
-    if exe == "az" and svc == "group" and op == "delete" and _has_flag(args[2:], "--yes", "-y"):
+    if exe == "gcloud" and svc == "auth" and op in {"print-access-token", "print-identity-token"}:
+        return [
+            Finding(
+                "ASG-CLOUD-002",
+                Severity.HIGH,
+                "cloud",
+                f"GCP bearer token dump (`gcloud auth {op}`).",
+                seg.raw,
+                "Use scoped service accounts instead of printing raw OAuth tokens to shell output.",
+            )
+        ]
+    if exe == "az" and svc == "group" and op == "delete" and _has_flag(rest, "--yes", "-y"):
         return [
             Finding(
                 "ASG-CLOUD-001",
@@ -246,6 +385,20 @@ def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: list[str]) -> list[F
                 "Unattended Azure resource group deletion (`az group delete --yes`).",
                 seg.raw,
                 "Inspect resources inside the group and require human approval before deleting.",
+            )
+        ]
+    if exe == "az" and (
+        (svc == "account" and op == "get-access-token")
+        or (svc == "keyvault" and op == "secret")
+    ):
+        return [
+            Finding(
+                "ASG-CLOUD-002",
+                Severity.HIGH,
+                "cloud",
+                f"Azure credential or Key Vault secret read (`az {svc} {op}`).",
+                seg.raw,
+                "Avoid dumping Azure access tokens or Key Vault secrets in agent shell stdout.",
             )
         ]
     return []
