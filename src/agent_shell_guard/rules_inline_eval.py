@@ -23,8 +23,9 @@ _BLOCK_DEV_RE = re.compile(
     r"|hd[a-z]\d*|mmcblk\d+(?:p\d+)?|md\d+|disk\d+)$"
 )
 _SHORT_PRE_E_FLAGS = frozenset("nplaw0iFSuU")
+_JS_PRE_E_FLAGS = frozenset("peic")
 _STR_LIT_RE = re.compile(r"""'([^'\\]*(?:\\.[^'\\]*)*)'|"([^"\\]*(?:\\.[^"\\]*)*)"|`([^`\\]*)`""")
-_CONCAT_PLUS_RE = re.compile(r"""(['"])([^'"\\]{0,64})\1\s*\+\s*(['"])([^'"\\]{0,64})\3""")
+_CONCAT_PLUS_RE = re.compile(r"""(['"`])([^'"`\\]{0,64})\1\s*\+\s*(['"`])([^'"`\\]{0,64})\3""")
 _CONCAT_DOT_RE = re.compile(r"""(['"])([^'"\\]{0,64})\1\s*\.\s*(['"])([^'"\\]{0,64})\3""")
 
 _PIPE_SH_RE = re.compile(r"\b(?:curl|wget)\b[^\n|;&]*\|\s*(?:sudo\s+)?(?:ba|z|da|k|a)?sh\b")
@@ -34,7 +35,10 @@ _GIT_DANGER_RE = re.compile(
     r"|push\b[^\n;]*(?:--force|-f)\b[^\n;]*\b(?:main|master)\b)"
 )
 _RM_REC_RE = re.compile(
-    r"\brm\s+-[a-zA-Z]*[rR][a-zA-Z]*\s+(/[^\s;|&'\"]*|~(?:/\*)?|\$\{?HOME\}?(?:/\*)?|\*|\.\.?)(?:$|[\s;|&'\"])"
+    r"\brm\s+(?:(?:-[a-zA-Z]+|--(?:recursive|force|no-preserve-root))\s+)*"
+    r"(?:-[a-zA-Z]*[rR][a-zA-Z]*|--recursive)\s+"
+    r"(?:(?:-[a-zA-Z]+|--(?:recursive|force|no-preserve-root))\s+)*(?:--\s+)?"
+    r"(/[^\s;|&'\"]*|~(?:/\*)?|\$\{?HOME\}?(?:/\*)?|\*|\.\.?)(?:$|[\s;|&'\"])"
 )
 _REV_SHELL_SH_RE = re.compile(r"/dev/tcp/|\bnc\b[^\n;]*-e\s+(?:/bin/)?(?:ba)?sh\b|\bmkfifo\s+/tmp/")
 _DOCKER_MUT_RE = re.compile(r"\bdocker\s+(?:rm|stop|kill|pause)\b([^\n;|&]+)")
@@ -43,13 +47,15 @@ _EXEC_HINT_RE = re.compile(r"\b(?:eval|Function|exec|execSync|spawn|spawnSync|sy
 _B64_CONTEXT_RE = re.compile(
     r"\b(?:eval|Function|exec|execSync|spawn|spawnSync|system|popen"
     r"|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|writeFileSync|writeFile"
-    r"|appendFileSync|openSync|renameSync|copyFileSync|removeSync|remove|Command|chmodSync|chmod)\b"
+    r"|appendFileSync|openSync|renameSync|copyFileSync|removeSync|remove|Command|chmodSync|chmod"
+    r"|File\.(?:write|binwrite|delete|unlink|open)|IO\.write)\b"
 )
 _B64_FS_DEL_RE = re.compile(
-    r"\b(?:rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|removeSync|remove|rmtree|rm_rf)\b"
+    r"\b(?:rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|removeSync|remove|rmtree|rm_rf|File\.(?:delete|unlink))\b"
 )
 _B64_FS_MUT_RE = re.compile(
-    r"\b(?:writeFileSync|writeFile|appendFile|openSync|renameSync|copyFileSync|rmSync|rm|unlinkSync|removeSync|remove)\b"
+    r"\b(?:writeFileSync|writeFile|appendFile|openSync|renameSync|copyFileSync|rmSync|rm|unlinkSync|removeSync|remove"
+    r"|File\.(?:write|binwrite|delete|unlink|open)|IO\.write)\b"
 )
 
 _JS_RM_RE = re.compile(
@@ -60,13 +66,18 @@ _JS_RM_RE = re.compile(
 _JS_SUBPROC_RE = re.compile(
     r"(?:(?:\b(?:Bun\.)?(?:execSync|exec|spawnSync|spawn|execFileSync|execFile))"
     r"|\[\s*['\"](?:execSync|exec|spawnSync|spawn|execFileSync|execFile)['\"]\s*\]"
-    r"|\bDeno\.Command)\s*\(([^;)]+)\)"
+    r"|\bDeno\.Command)\s*\(((?:[^();]|\([^()]*\))+)\)"
 )
 _JS_BUN_SHELL_RE = re.compile(r"\bBun\.\$\s*`([^`]+)`")
 _JS_WRITE_1_RE = re.compile(
-    r"(?:\b(?:writeFileSync|writeFile|appendFileSync|appendFile|rmSync|rm|unlinkSync|unlink"
-    r"|truncateSync|truncate|createWriteStream|Bun\.write)\s*\(\s*['\"`]([^'\"`]+)['\"`]"
+    r"(?:(?:\b(?:writeFileSync|writeFile|appendFileSync|appendFile|rmSync|rm|unlinkSync|unlink"
+    r"|truncateSync|truncate|createWriteStream|Bun\.write)"
+    r"|\[\s*['\"](?:writeFileSync|writeFile|appendFileSync|appendFile|rmSync|rm|unlinkSync|unlink"
+    r"|truncateSync|truncate|createWriteStream)['\"]\s*\])\s*\(\s*['\"`]([^'\"`]+)['\"`]"
     r"|\bopenSync\s*\(\s*['\"`]([^'\"`]+)['\"`]\s*,\s*['\"][wax+])"
+)
+_JS_CHMOD_RE = re.compile(
+    r"\bchmod(?:Sync)?\s*\(\s*['\"`]([^'\"`]+)['\"`]\s*,\s*(?:0[oO]?(?:777|000)|['\"]0?(?:777|000)['\"])\s*\)"
 )
 _JS_WRITE_2_RE = re.compile(
     r"\b(?:renameSync|rename|copyFileSync|copyFile)\s*\(\s*['\"`]([^'\"`]+)['\"`]"
@@ -82,7 +93,7 @@ _JS_B64_RE = re.compile(
 _PERL_RM_RE = re.compile(r"\b(?:rmtree|remove_tree)\s*\(?\s*['\"]([^'\"]+)['\"]")
 _PERL_CHMOD_RE = re.compile(r"\bchmod\s+0?(?:777|000)\s*,\s*['\"]([^'\"]+)['\"]")
 _PERL_SUBPROC_RE = re.compile(
-    r"(?:\b(?:system|exec)\s*\(([^)]+)\)|\b(?:system|exec)\s+['\"]([^'\"]+)['\"]"
+    r"(?:\b(?:system|exec)\s*\(((?:[^()]|\([^()]*\))+)\)|\b(?:system|exec)\s+['\"]([^'\"]+)['\"]"
     r"|`([^`]+)`|\bqx\{([^}]+)\}|\bqx\(([^)]+)\)|\bqx/([^/]+)/"
     r"|\bopen\s*\([^,]+,\s*['\"]\|-?['\"]\s*,\s*['\"]([^'\"]+)['\"]"
     r"|\bopen\s*\([^,]+,\s*['\"]\|([^'\"]+)['\"])"
@@ -103,8 +114,11 @@ _RUBY_RM_RE = re.compile(
     r"(?:FileUtils\.)?(?:rm_rf|rm_r|rmtree|remove_dir|remove_entry_secure)\s*\(?\s*"
     r"(?:['\"]([^'\"]+)['\"]|(Dir\.home|ENV\[['\"]HOME['\"]\]))"
 )
+_RUBY_CHMOD_RE = re.compile(
+    r"\b(?:File|FileUtils)\.chmod(?:_R)?\s*\(?\s*0?(?:777|000)\s*,\s*['\"]([^'\"]+)['\"]"
+)
 _RUBY_SUBPROC_RE = re.compile(
-    r"(?:\b(?:system|exec|spawn|IO\.popen|Open3\.(?:capture\w+|popen\w+))\s*\(([^)]+)\)"
+    r"(?:\b(?:system|exec|spawn|IO\.popen|Open3\.(?:capture\w+|popen\w+))\s*\(((?:[^()]|\([^()]*\))+)\)"
     r"|\b(?:system|exec|spawn)\s+['\"]([^'\"]+)['\"]|`([^`]+)`|%x\{([^}]+)\}|%x\(([^)]+)\))"
 )
 _RUBY_WRITE_1_RE = re.compile(
@@ -163,19 +177,22 @@ def extract_inline_eval_code(exe: str, args: tuple[str, ...]) -> str:
             snippets.append(args[i + 1])
             i += 2
             continue
-        elif fam in ("perl", "ruby") and tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
+        elif tok.startswith("-") and not tok.startswith("--") and len(tok) > 2:
             chars = tok[1:]
-            e_chars = ("e", "E") if fam == "perl" else ("e",)
-            if chars[0] in e_chars:
-                snippets.append(chars[1:])
-            elif (
+            e_chars = ("e", "p") if fam == "js" else (("e", "E") if fam == "perl" else ("e",))
+            pre_flags = _JS_PRE_E_FLAGS if fam == "js" else _SHORT_PRE_E_FLAGS
+            if (
                 chars[-1] in e_chars
-                and all(c in _SHORT_PRE_E_FLAGS for c in chars[:-1])
+                and all(c in pre_flags for c in chars[:-1])
                 and i + 1 < len(args)
             ):
                 snippets.append(args[i + 1])
                 i += 2
                 continue
+            if fam == "js" and len(chars) > 2 and chars[:2] in ("pe", "ep"):
+                snippets.append(chars[2:])
+            elif chars[0] in e_chars:
+                snippets.append(chars[1:])
         i += 1
     return "\n".join(snippets)
 
@@ -183,7 +200,7 @@ def extract_inline_eval_code(exe: str, args: tuple[str, ...]) -> str:
 def _fold_string_concats(code: str, fam: str) -> str:
     pat = _CONCAT_DOT_RE if fam == "perl" else _CONCAT_PLUS_RE
     cur = code
-    for _ in range(4):
+    for _ in range(16):
         nxt = pat.sub(lambda m: f'"{m.group(2)}{m.group(4)}"', cur)
         if nxt == cur:
             break
@@ -317,6 +334,21 @@ def _check_targets_and_subprocs(
                     break
 
 
+def _check_root_chmod(
+    exe: str, pat: re.Pattern[str], code: str, raw_segment: str, findings: list[Finding]
+) -> None:
+    for m in pat.finditer(code):
+        tgt = normalize_fs_target(m.group(1))
+        if tgt in ROOT_PERM_TARGETS:
+            findings.append(
+                _exec_finding(
+                    f"Inline `{exe}` applies destructive `chmod` to system root `{tgt}`.",
+                    raw_segment,
+                    "Never apply `0777`/`000` permissions to system roots.",
+                )
+            )
+
+
 def inspect_inline_code(
     exe: str,
     code: str,
@@ -359,6 +391,7 @@ def inspect_inline_code(
         sub_snips = [" ".join(_extract_string_literals(m.group(1))) for m in _JS_SUBPROC_RE.finditer(folded)]
         sub_snips.extend(m.group(1) for m in _JS_BUN_SHELL_RE.finditer(folded))
         targets = _collect_write_targets(_JS_WRITE_1_RE, _JS_WRITE_2_RE, folded)
+        _check_root_chmod(exe, _JS_CHMOD_RE, folded, raw_segment, findings)
         _check_targets_and_subprocs(
             exe, targets, [s for s in sub_snips if s], raw_segment, policy, is_guard_path, findings
         )
@@ -373,16 +406,7 @@ def inspect_inline_code(
                         "Scope `File::Path::remove_tree` to a project subdirectory.",
                     )
                 )
-        for m in _PERL_CHMOD_RE.finditer(folded):
-            tgt = normalize_fs_target(m.group(1))
-            if tgt in ROOT_PERM_TARGETS:
-                findings.append(
-                    _exec_finding(
-                        f"Inline `{exe}` applies destructive `chmod` to system root `{tgt}`.",
-                        raw_segment,
-                        "Never apply `0777`/`000` permissions to system roots.",
-                    )
-                )
+        _check_root_chmod(exe, _PERL_CHMOD_RE, folded, raw_segment, findings)
         if _PERL_NET_RE.search(folded) and _PERL_REV_RE.search(folded):
             findings.append(
                 _exec_finding(
@@ -405,6 +429,7 @@ def inspect_inline_code(
                         "Scope `FileUtils.rm_rf` strictly to a project subdirectory.",
                     )
                 )
+        _check_root_chmod(exe, _RUBY_CHMOD_RE, folded, raw_segment, findings)
         if _RUBY_NET_RE.search(folded) and _RUBY_REV_RE.search(folded):
             findings.append(
                 _exec_finding(
