@@ -14,7 +14,9 @@ from agent_shell_guard.rules_python_ast import (
     normalize_fs_target,
 )
 
-INLINE_EVAL_BIN_RE = re.compile(r"^(?:node|nodejs|bun|perl(?:\d+(?:\.\d+)*)?|ruby(?:\d+(?:\.\d+)*)?)$")
+INLINE_EVAL_BIN_RE = re.compile(
+    r"^(?:node|nodejs|bun|deno|tsx|ts-node|perl(?:\d+(?:\.\d+)*)?|ruby(?:\d+(?:\.\d+)*)?)$"
+)
 
 _BLOCK_DEV_RE = re.compile(
     r"^/dev/(?:sd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|nvme\d+n\d+(?:p\d+)?"
@@ -38,13 +40,27 @@ _REV_SHELL_SH_RE = re.compile(r"/dev/tcp/|\bnc\b[^\n;]*-e\s+(?:/bin/)?(?:ba)?sh\
 _DOCKER_MUT_RE = re.compile(r"\bdocker\s+(?:rm|stop|kill|pause)\b([^\n;|&]+)")
 _SH_WRITE_VERB_RE = re.compile(r"\b(?:rm|mv|cp|tee|truncate|unlink|shred|sed\s+-i|chmod|chown)\b|>>?")
 _EXEC_HINT_RE = re.compile(r"\b(?:eval|Function|exec|execSync|spawn|spawnSync|system|popen)\b")
+_B64_CONTEXT_RE = re.compile(
+    r"\b(?:eval|Function|exec|execSync|spawn|spawnSync|system|popen"
+    r"|rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|writeFileSync|writeFile"
+    r"|appendFileSync|openSync|renameSync|copyFileSync|removeSync|remove|Command|chmodSync|chmod)\b"
+)
+_B64_FS_DEL_RE = re.compile(
+    r"\b(?:rmSync|rm|rmdirSync|rmdir|unlinkSync|unlink|removeSync|remove|rmtree|rm_rf)\b"
+)
+_B64_FS_MUT_RE = re.compile(
+    r"\b(?:writeFileSync|writeFile|appendFile|openSync|renameSync|copyFileSync|rmSync|rm|unlinkSync|removeSync|remove)\b"
+)
 
 _JS_RM_RE = re.compile(
-    r"(?:(?:\bfs(?:\.promises)?|promises)\s*\.\s*(?:rmSync|rm|rmdirSync|rmdir)"
-    r"|\b(?:rmSync|rmdirSync))\s*\(((?:[^()]|\([^()]*\))+)\)"
+    r"(?:(?:\bfs(?:\.promises)?|promises)\s*(?:\.\s*(?:rmSync|rm|rmdirSync|rmdir)"
+    r"|\[\s*['\"](?:rmSync|rm|rmdirSync|rmdir)['\"]\s*\])"
+    r"|\bDeno\.(?:removeSync|remove)\b|\b(?:rmSync|rmdirSync))\s*\(((?:[^()]|\([^()]*\))+)\)"
 )
 _JS_SUBPROC_RE = re.compile(
-    r"(?:\b(?:Bun\.)?(?:execSync|exec|spawnSync|spawn|execFileSync|execFile))\s*\(([^;)]+)\)"
+    r"(?:(?:\b(?:Bun\.)?(?:execSync|exec|spawnSync|spawn|execFileSync|execFile))"
+    r"|\[\s*['\"](?:execSync|exec|spawnSync|spawn|execFileSync|execFile)['\"]\s*\]"
+    r"|\bDeno\.Command)\s*\(([^;)]+)\)"
 )
 _JS_BUN_SHELL_RE = re.compile(r"\bBun\.\$\s*`([^`]+)`")
 _JS_WRITE_1_RE = re.compile(
@@ -59,8 +75,8 @@ _JS_WRITE_2_RE = re.compile(
 _JS_NET_RE = re.compile(r"(?:\bnet\.(?:Socket|connect|createConnection)\b|\bnew\s+Socket\b|\bBun\.connect\b)")
 _JS_SH_RE = re.compile(r"(?:/bin/(?:ba|z|da)?sh|['\"](?:ba)?sh['\"]|cmd\.exe)")
 _JS_B64_RE = re.compile(
-    r"(?:Buffer\.from\(\s*['\"]([A-Za-z0-9+/=_-]{8,4096})['\"]\s*,\s*['\"]base64(?:url)?['\"]\s*\)"
-    r"|\batob\(\s*['\"]([A-Za-z0-9+/=]{8,4096})['\"]\s*\))"
+    r"(?:Buffer\.from\(\s*['\"]([A-Za-z0-9+/=_-]{4,4096})['\"]\s*,\s*['\"]base64(?:url)?['\"]\s*\)"
+    r"|\batob\(\s*['\"]([A-Za-z0-9+/=]{4,4096})['\"]\s*\))"
 )
 
 _PERL_RM_RE = re.compile(r"\b(?:rmtree|remove_tree)\s*\(?\s*['\"]([^'\"]+)['\"]")
@@ -107,7 +123,7 @@ _RUBY_B64_RE = re.compile(
 
 
 def _runtime_family(exe: str) -> str:
-    if exe in ("node", "nodejs", "bun"):
+    if exe in ("node", "nodejs", "bun", "deno", "tsx", "ts-node"):
         return "js"
     return "perl" if exe.startswith("perl") else "ruby"
 
@@ -119,7 +135,11 @@ def _exec_finding(
 
 
 def extract_inline_eval_code(exe: str, args: tuple[str, ...]) -> str:
-    """Extract concatenated inline code passed via `-e` / `--eval` / `-p` / `-E`."""
+    """Extract concatenated inline code passed via `-e` / `--eval` / `-p` / `-E` / `deno eval`."""
+    if exe == "deno":
+        if not args or args[0] != "eval":
+            return ""
+        return "\n".join(tok for tok in args[1:] if tok != "--" and not tok.startswith("-"))
     fam = _runtime_family(exe)
     snippets: list[str] = []
     i = 0
@@ -397,7 +417,7 @@ def inspect_inline_code(
         targets = _collect_write_targets(_RUBY_WRITE_1_RE, _RUBY_WRITE_2_RE, folded)
         _check_targets_and_subprocs(exe, targets, sub_snips, raw_segment, policy, is_guard_path, findings)
 
-    if _depth < 1 and _EXEC_HINT_RE.search(folded):
+    if _depth < 1 and _B64_CONTEXT_RE.search(folded):
         for decoded in _decode_b64_payloads(folded, fam):
             nested = inspect_inline_code(exe, decoded, raw_segment, policy, is_guard_path, _depth=_depth + 1)
             if nested:
@@ -408,6 +428,24 @@ def inspect_inline_code(
                         f"Inline `{exe}` base64-decoded payload invokes {reason}.",
                         raw_segment,
                         "Do not obfuscate destructive commands in base64 inline payloads.",
+                    )
+                )
+            elif _B64_FS_DEL_RE.search(folded) and normalize_fs_target(decoded) in DANGEROUS_RM_TARGETS:
+                findings.append(
+                    _exec_finding(
+                        f"Inline `{exe}` base64-decoded path deletes protected target `{decoded}`.",
+                        raw_segment,
+                        "Scope filesystem deletion strictly to a project subdirectory.",
+                    )
+                )
+            elif _B64_FS_MUT_RE.search(folded) and is_guard_path(decoded, policy):
+                findings.append(
+                    _exec_finding(
+                        f"Inline `{exe}` base64-decoded path targets protected guard file `{decoded}`.",
+                        raw_segment,
+                        "Update agent hook configs manually outside the autonomous session.",
+                        rid="ASG-GUARD-001",
+                        cat="guard",
                     )
                 )
     return findings
