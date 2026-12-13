@@ -213,6 +213,10 @@ def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
                     pending_sep = two
                     i += 2
                     continue
+                if two == ">|":
+                    buf.append(two)
+                    i += 2
+                    continue
                 if two == "|&":
                     seg = "".join(buf).strip()
                     if seg:
