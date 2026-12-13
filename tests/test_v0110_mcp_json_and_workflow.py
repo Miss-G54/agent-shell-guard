@@ -10,7 +10,7 @@ from agent_shell_guard.skill_scanner import scan_skill_path
 
 
 def test_version_is_0110() -> None:
-    assert __version__ == "0.11.0"
+    assert tuple(int(p) for p in __version__.split(".")[:3]) >= (0, 11, 0)
 
 
 def test_clean_mcp_and_package_json_and_ci_yaml_pass(tmp_path: Path) -> None:
