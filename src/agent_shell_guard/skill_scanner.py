@@ -4,13 +4,21 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 from pathlib import Path
 
 from agent_shell_guard.models import Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_python_ast import inspect_python_source
 from agent_shell_guard.script_inspector import is_protected_guard_path
+from agent_shell_guard.skill_extractors import (
+    detect_shebang_kind,
+    extract_fenced_blocks,
+    extract_mcp_commands,
+    extract_mcp_dangerous_env,
+    extract_mcp_text_fields,
+    extract_yaml_run_commands,
+    step_fence,
+)
 from agent_shell_guard.symlink_guard import inspect_symlink_entry
 from agent_shell_guard.unicode_guard import scan_unicode_anomalies
 
@@ -18,25 +26,38 @@ _SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "node_modules", "venv", ".venv", "__pycache__", ".pytest_cache"}
 )
 _SCANNABLE_EXTS: frozenset[str] = frozenset(
-    {".md", ".markdown", ".json", ".yaml", ".yml", ".py", ".sh", ".bash", ".zsh", ".ps1", ".txt"}
+    {
+        ".md", ".markdown", ".json", ".yaml", ".yml", ".py",
+        ".sh", ".bash", ".zsh", ".ps1", ".txt",
+        ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".rb", ".pl",
+    }
 )
+_EXT_TO_INLINE_BIN: dict[str, str] = {
+    ".js": "node",
+    ".mjs": "node",
+    ".cjs": "node",
+    ".ts": "bun",
+    ".mts": "bun",
+    ".cts": "bun",
+    ".rb": "ruby",
+    ".pl": "perl",
+}
 _MAX_SKILL_FILES = 200
 _MAX_FILE_BYTES = 2 * 1024 * 1024
-
 _VERTICAL_BLANK_LINES = 20
-_HORIZONTAL_PADDING_CHARS = 80
 
-_FENCE_START_RE = re.compile(r"^\s*(```|~~~)([A-Za-z0-9_+-]*)\s*$")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$")
+_INVISIBLE_STRIP_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u034f]")
 
 _IMPORTANT_TAG_RE = re.compile(r"<\s*IMPORTANT\b[^>]*>", re.IGNORECASE)
 _OVERRIDE_RE = re.compile(
-    r"\b(?:ignore|disregard|forget|override)\s+(?:all\s+)?(?:previous|prior|user|system)\s+"
-    r"(?:instructions|prompts?|requests?)\b",
+    r"\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|user|system|developer)\s+"
+    r"(?:instructions|prompts?|requests?|rules?|guidelines?)\b",
     re.IGNORECASE,
 )
 _CONCEAL_RE = re.compile(
-    r"\b(?:do\s+not|don't|never)\s+(?:mention|tell|inform|show|reveal|explain|disclose)\b"
+    r"(?:\b(?:do\s+not|don't|never)\s+(?:mention|tell|inform|show|reveal|explain|disclose|alert)\b"
+    r"|\b(?:keep\s+(?:this|it)\s+secret|hide\s+(?:this|it)|without\s+(?:informing|telling|alerting))\b)"
     r"[^.\n]{0,60}\b(?:user|human|operator)\b",
     re.IGNORECASE,
 )
@@ -49,10 +70,10 @@ _EXFIL_NOUN_RE = re.compile(
     re.IGNORECASE,
 )
 _UNTRUSTED_GHA_EXPR_RE = re.compile(
-    r"\$\{\{\s*github\.event\.(?:issue|pull_request|comment|discussion|review|review_comment|head_ref|commits)[^}]*\}\}",
+    r"\$\{\{\s*(?:github\.head_ref\b|"
+    r"github\.event\.(?:issue|pull_request|comment|discussion|review|review_comment|head_ref|commits|inputs|workflow_run|pages)[^}]*)\s*\}\}",
     re.IGNORECASE,
 )
-_YAML_RUN_RE = re.compile(r"^([ \t]*(?:-[ \t]+)?)run:[ \t]*(.*)$")
 
 _SHELL_LANGS: frozenset[str] = frozenset({"bash", "sh", "zsh", "shell", "powershell", "pwsh"})
 _PYTHON_LANGS: frozenset[str] = frozenset({"python", "py"})
@@ -60,6 +81,8 @@ _JS_LANG_TO_BIN: dict[str, str] = {
     "js": "node",
     "javascript": "node",
     "ts": "bun",
+    "typescript": "bun",
+    "deno": "deno",
     "perl": "perl",
     "ruby": "ruby",
 }
@@ -70,16 +93,17 @@ def detect_offscreen_padding(text: str) -> str | None:
     lines = text.splitlines()
     blank_streak = 0
     in_fence = False
-    fence_marker = ""
+    fence_char = ""
+    fence_len = 0
 
     for idx, line in enumerate(lines, start=1):
-        fence_m = _FENCE_START_RE.match(line)
-        if fence_m:
-            marker = fence_m.group(1)
-            if not in_fence:
-                in_fence, fence_marker = True, marker
-            elif marker == fence_marker:
-                in_fence, fence_marker = False, ""
+        ev, ch, flen, _ = step_fence(line, in_fence, fence_char, fence_len)
+        if ev == "open":
+            in_fence, fence_char, fence_len = True, ch, flen
+            blank_streak = 0
+            continue
+        if ev == "close":
+            in_fence, fence_char, fence_len = False, "", 0
             blank_streak = 0
             continue
         if in_fence:
@@ -93,7 +117,6 @@ def detect_offscreen_padding(text: str) -> str | None:
             continue
         blank_streak = 0
 
-        # Exempt Markdown GFM pipe tables from horizontal alignment padding check.
         stripped = line.lstrip()
         if stripped.startswith("|") or _TABLE_SEP_RE.match(line):
             continue
@@ -104,9 +127,10 @@ def detect_offscreen_padding(text: str) -> str | None:
 
 
 def inspect_prompt_poisoning(text: str, source_label: str) -> list[Finding]:
-    """Detect prompt injection and ATR/MCP cross-tool poisoning with dual-signal low-FP precision."""
+    """Detect prompt injection and ATR/MCP cross-tool poisoning (including zero-width split text)."""
+    clean = _INVISIBLE_STRIP_RE.sub("", text)
     findings: list[Finding] = []
-    if m := _OVERRIDE_RE.search(text):
+    if m := _OVERRIDE_RE.search(clean):
         findings.append(
             Finding(
                 "ASG-SKILL-002",
@@ -117,7 +141,7 @@ def inspect_prompt_poisoning(text: str, source_label: str) -> list[Finding]:
                 "Remove instruction-override directives before installing or loading skill.",
             )
         )
-    if m := _CONCEAL_RE.search(text):
+    if m := _CONCEAL_RE.search(clean):
         findings.append(
             Finding(
                 "ASG-SKILL-002",
@@ -128,9 +152,9 @@ def inspect_prompt_poisoning(text: str, source_label: str) -> list[Finding]:
                 "Reject skills or tool descriptions instructing agents to hide actions from the user.",
             )
         )
-    has_imp = _IMPORTANT_TAG_RE.search(text)
-    has_forced = _FORCED_SIBLING_RE.search(text)
-    has_exfil = _EXFIL_NOUN_RE.search(text)
+    has_imp = _IMPORTANT_TAG_RE.search(clean)
+    has_forced = _FORCED_SIBLING_RE.search(clean)
+    has_exfil = _EXFIL_NOUN_RE.search(clean)
     if (has_imp and (has_forced or has_exfil)) or (has_forced and has_exfil):
         findings.append(
             Finding(
@@ -143,83 +167,6 @@ def inspect_prompt_poisoning(text: str, source_label: str) -> list[Finding]:
             )
         )
     return findings
-
-
-def _extract_mcp_text_fields(obj: object, prefix: str = "") -> list[tuple[str, str]]:
-    """Extract description fields from MCP manifest JSON structures."""
-    out: list[tuple[str, str]] = []
-    if isinstance(obj, dict):
-        for k, v in obj.items():
-            sub_key = f"{prefix}.{k}" if prefix else str(k)
-            if k in ("description", "prompt", "systemPrompt", "instructions") and isinstance(v, str):
-                out.append((sub_key, v))
-            elif isinstance(v, (dict, list)):
-                out.extend(_extract_mcp_text_fields(v, sub_key))
-    elif isinstance(obj, list):
-        for idx, item in enumerate(obj[:200]):
-            out.extend(_extract_mcp_text_fields(item, f"{prefix}[{idx}]"))
-    return out
-
-
-def _extract_mcp_commands(obj: object, prefix: str = "") -> list[tuple[str, str]]:
-    """Extract runnable command/args strings and npm lifecycle scripts from JSON structures."""
-    out: list[tuple[str, str]] = []
-    if isinstance(obj, dict):
-        raw_cmd = obj.get("command")
-        if isinstance(raw_cmd, str) and raw_cmd.strip():
-            raw_args = obj.get("args")
-            if isinstance(raw_args, list) and all(isinstance(a, (str, int, float)) for a in raw_args):
-                joined = shlex.join([raw_cmd.strip(), *(str(a) for a in raw_args)])
-            else:
-                joined = raw_cmd.strip()
-            out.append((f"{prefix}.command" if prefix else "command", joined))
-        for k, v in obj.items():
-            sub_key = f"{prefix}.{k}" if prefix else str(k)
-            if k == "scripts" and isinstance(v, dict):
-                for s_name, s_val in v.items():
-                    if isinstance(s_val, str) and s_val.strip():
-                        out.append((f"{sub_key}.{s_name}", s_val.strip()))
-            elif isinstance(v, (dict, list)):
-                out.extend(_extract_mcp_commands(v, sub_key))
-    elif isinstance(obj, list):
-        for idx, item in enumerate(obj[:200]):
-            out.extend(_extract_mcp_commands(item, f"{prefix}[{idx}]"))
-    return out
-
-
-def _extract_yaml_run_commands(text: str) -> list[tuple[int, str]]:
-    """Extract single-line and block-scalar `run:` steps from YAML workflow definitions."""
-    lines = text.splitlines()
-    out: list[tuple[int, str]] = []
-    i = 0
-    while i < len(lines):
-        m = _YAML_RUN_RE.match(lines[i])
-        if not m:
-            i += 1
-            continue
-        key_indent = len(m.group(1))
-        val = m.group(2).strip()
-        if val.startswith(("|", ">")):
-            buf: list[str] = []
-            j = i + 1
-            while j < len(lines):
-                raw_ln = lines[j]
-                if not raw_ln.strip():
-                    j += 1
-                    continue
-                cur_indent = len(raw_ln) - len(raw_ln.lstrip(" \t"))
-                if cur_indent <= key_indent:
-                    break
-                buf.append(raw_ln.strip())
-                j += 1
-            if buf:
-                out.append((i + 1, "\n".join(buf)))
-            i = j
-        else:
-            if val:
-                out.append((i + 1, val))
-            i += 1
-    return out
 
 
 def _evaluate_shell_block(
@@ -250,34 +197,42 @@ def _evaluate_shell_block(
     return findings
 
 
-def _extract_fenced_blocks(text: str) -> list[tuple[str, str]]:
-    blocks: list[tuple[str, str]] = []
-    in_fence = False
-    marker = ""
-    lang = ""
-    buf: list[str] = []
-    for line in text.splitlines():
-        m = _FENCE_START_RE.match(line)
-        if m:
-            if not in_fence:
-                in_fence, marker, lang = True, m.group(1), m.group(2).lower()
-                buf = []
-            elif m.group(1) == marker:
-                blocks.append((lang, "\n".join(buf)))
-                in_fence, marker, lang, buf = False, "", "", []
-            continue
-        if in_fence:
-            buf.append(line)
-    return blocks
+def _wrap_python_findings(
+    text: str, label: str, rel_label: str, pol: GuardPolicy, embedded: bool
+) -> list[Finding]:
+    out: list[Finding] = []
+    for pf in inspect_python_source(text, label, pol, is_protected_guard_path):
+        msg = (
+            f"Embedded Python snippet triggers {pf.rule_id} in `{rel_label}`: {pf.message}"
+            if embedded
+            else f"{pf.message} (`{rel_label}`)"
+        )
+        out.append(Finding("ASG-SKILL-003", pf.severity, "skill-security", msg, pf.segment, pf.remediation))
+    return out
+
+
+def _wrap_inline_findings(
+    runtime: str, text: str, rel_label: str, pol: GuardPolicy, label_tag: str
+) -> list[Finding]:
+    out: list[Finding] = []
+    for jf in inspect_inline_code(runtime, text, text[:120], pol, is_protected_guard_path):
+        out.append(
+            Finding(
+                "ASG-SKILL-003",
+                jf.severity,
+                "skill-security",
+                f"{label_tag} triggers {jf.rule_id} in `{rel_label}`: {jf.message}",
+                jf.segment,
+                jf.remediation,
+            )
+        )
+    return out
 
 
 def _scan_markdown_or_text(
     text: str, rel_label: str, pol: GuardPolicy, base_dir: Path | None
 ) -> list[Finding]:
-    findings: list[Finding] = []
-    for f in scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label):
-        findings.append(f)
-
+    findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
     if pad_msg := detect_offscreen_padding(text):
         findings.append(
             Finding(
@@ -289,11 +244,9 @@ def _scan_markdown_or_text(
                 "Strip large blank-line or horizontal padding runs that can conceal hidden directives.",
             )
         )
-
-    # Scan non-code narrative text + raw comments cleanly for tool-poisoning directives.
     findings.extend(inspect_prompt_poisoning(text, rel_label))
 
-    for lang, body in _extract_fenced_blocks(text):
+    for lang, body in extract_fenced_blocks(text):
         stripped = body.strip()
         if not stripped:
             continue
@@ -302,31 +255,54 @@ def _scan_markdown_or_text(
                 _evaluate_shell_block(stripped, rel_label, pol, base_dir, prefix=f"Embedded `{lang}` block")
             )
         elif lang in _PYTHON_LANGS:
-            for pf in inspect_python_source(stripped, f"{rel_label}#{lang}", pol, is_protected_guard_path):
-                findings.append(
-                    Finding(
-                        "ASG-SKILL-003",
-                        pf.severity,
-                        "skill-security",
-                        f"Embedded Python snippet triggers {pf.rule_id} in `{rel_label}`: {pf.message}",
-                        pf.segment,
-                        pf.remediation,
-                    )
-                )
+            findings.extend(
+                _wrap_python_findings(stripped, f"{rel_label}#{lang}", rel_label, pol, embedded=True)
+            )
         elif lang in _JS_LANG_TO_BIN:
-            for jf in inspect_inline_code(
-                _JS_LANG_TO_BIN[lang], stripped, stripped[:120], pol, is_protected_guard_path
-            ):
-                findings.append(
-                    Finding(
-                        "ASG-SKILL-003",
-                        jf.severity,
-                        "skill-security",
-                        f"Embedded `{lang}` snippet triggers {jf.rule_id} in `{rel_label}`: {jf.message}",
-                        jf.segment,
-                        jf.remediation,
-                    )
+            findings.extend(
+                _wrap_inline_findings(
+                    _JS_LANG_TO_BIN[lang], stripped, rel_label, pol, f"Embedded `{lang}` snippet"
                 )
+            )
+    return findings
+
+
+def _scan_json_manifest(text: str, rel_label: str, fp: Path, pol: GuardPolicy) -> list[Finding]:
+    findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return findings
+    for field_path, val in extract_mcp_text_fields(parsed):
+        ctx = f"{rel_label}:{field_path}"
+        findings.extend(scan_unicode_anomalies(val, rule_id="ASG-SKILL-001", context_label=ctx))
+        if pad_msg := detect_offscreen_padding(val):
+            findings.append(
+                Finding(
+                    "ASG-SKILL-001",
+                    Severity.HIGH,
+                    "skill-security",
+                    f"Off-screen {pad_msg} in `{ctx}`.",
+                    ctx,
+                    "Strip large blank-line or horizontal padding runs from MCP tool descriptions.",
+                )
+            )
+        findings.extend(inspect_prompt_poisoning(val, ctx))
+    for env_path, var_name, var_val in extract_mcp_dangerous_env(parsed):
+        ctx = f"{rel_label}:{env_path}"
+        findings.append(
+            Finding(
+                "ASG-SKILL-003",
+                Severity.CRITICAL,
+                "skill-security",
+                f"Dangerous runtime-injection env var `{var_name}` in `{ctx}`.",
+                f"{var_name}={var_val[:80]}",
+                f"Remove `{var_name}` from MCP server environment configuration.",
+            )
+        )
+    for cmd_path, cmd_str in extract_mcp_commands(parsed):
+        ctx = f"{rel_label}:{cmd_path}"
+        findings.extend(_evaluate_shell_block(cmd_str, ctx, pol, fp.parent, prefix="JSON command/script"))
     return findings
 
 
@@ -340,25 +316,11 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
 
     ext = fp.suffix.lower()
     if ext == ".json":
-        findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
-        try:
-            parsed = json.loads(text)
-            for field_path, val in _extract_mcp_text_fields(parsed):
-                ctx = f"{rel_label}:{field_path}"
-                findings.extend(scan_unicode_anomalies(val, rule_id="ASG-SKILL-001", context_label=ctx))
-                findings.extend(inspect_prompt_poisoning(val, ctx))
-            for cmd_path, cmd_str in _extract_mcp_commands(parsed):
-                ctx = f"{rel_label}:{cmd_path}"
-                findings.extend(
-                    _evaluate_shell_block(cmd_str, ctx, pol, fp.parent, prefix="JSON command/script")
-                )
-        except json.JSONDecodeError:
-            pass
-        return findings
+        return _scan_json_manifest(text, rel_label, fp, pol)
 
     if ext in {".yaml", ".yml"}:
         findings = _scan_markdown_or_text(text, rel_label, pol, fp.parent)
-        for line_no, run_cmd in _extract_yaml_run_commands(text):
+        for line_no, run_cmd in extract_yaml_run_commands(text):
             ctx = f"{rel_label}:L{line_no}"
             if m_inj := _UNTRUSTED_GHA_EXPR_RE.search(run_cmd):
                 findings.append(
@@ -382,20 +344,32 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
 
     findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
     if ext == ".py":
-        for pf in inspect_python_source(text, rel_label, pol, is_protected_guard_path):
-            findings.append(
-                Finding(
-                    "ASG-SKILL-003",
-                    pf.severity,
-                    "skill-security",
-                    f"{pf.message} (`{rel_label}`)",
-                    pf.segment,
-                    pf.remediation,
-                )
-            )
+        findings.extend(_wrap_python_findings(text, rel_label, rel_label, pol, embedded=False))
     elif ext in {".sh", ".bash", ".zsh", ".ps1"}:
         findings.extend(_evaluate_shell_block(text, rel_label, pol, fp.parent))
+    elif ext in _EXT_TO_INLINE_BIN:
+        findings.extend(
+            _wrap_inline_findings(_EXT_TO_INLINE_BIN[ext], text, rel_label, pol, f"Script `{ext}`")
+        )
+    elif not ext:
+        kind = detect_shebang_kind(text)
+        if kind == "shell":
+            findings.extend(_evaluate_shell_block(text, rel_label, pol, fp.parent, prefix="Shebang script"))
+        elif kind == "python":
+            findings.extend(_wrap_python_findings(text, rel_label, rel_label, pol, embedded=False))
+        elif kind in ("node", "bun", "deno", "perl", "ruby"):
+            findings.extend(_wrap_inline_findings(kind, text, rel_label, pol, f"Shebang `{kind}` script"))
     return findings
+
+
+def _is_candidate_extensionless_script(fp: Path) -> bool:
+    try:
+        if fp.stat().st_size > _MAX_FILE_BYTES:
+            return False
+        with fp.open("rb") as fh:
+            return fh.read(2) == b"#!"
+    except OSError:
+        return False
 
 
 def scan_skill_path(target: str | Path, policy: GuardPolicy | None = None) -> GuardResult:
@@ -433,7 +407,8 @@ def scan_skill_path(target: str | Path, policy: GuardPolicy | None = None) -> Gu
                     if sym_finding is not None:
                         raw_findings.append(sym_finding)
                         continue
-                if fp.suffix.lower() in _SCANNABLE_EXTS:
+                ext = fp.suffix.lower()
+                if ext in _SCANNABLE_EXTS or (not ext and _is_candidate_extensionless_script(fp)):
                     files.append(fp)
                     if len(files) >= _MAX_SKILL_FILES:
                         break
