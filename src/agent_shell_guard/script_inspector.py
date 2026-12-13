@@ -2,13 +2,17 @@
 from __future__ import annotations
 
 import os
-import posixpath
 import re
 import stat
 from pathlib import Path
 from typing import Any
 
-from agent_shell_guard.models import Finding, GuardPolicy, Severity
+from agent_shell_guard.guard_tamper import (
+    _norm_path_for_match,
+    check_guard_tampering,
+    is_protected_guard_path,
+)
+from agent_shell_guard.rules_inline_eval import INLINE_EVAL_BIN_RE
 from agent_shell_guard.tokenizer import ParsedSegment
 
 _MAX_SCRIPT_BYTES = 262_144
@@ -17,45 +21,8 @@ _SOURCE_RUNNERS = frozenset({"source", "."})
 _SCRIPT_EXTS = (".sh", ".bash", ".zsh", ".ksh", ".dash")
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _PYTHON_VAL_OPTS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
-
-_DEFAULT_GUARD_SUFFIXES = (
-    ".claude/settings.json",
-    ".claude/settings.local.json",
-    ".gemini/settings.json",
-    ".gemini/settings.local.json",
-    ".agents/hooks.json",
-    ".cursor/hooks.json",
-    ".codex/hooks.json",
-    ".opencode/hooks.json",
-    ".openworker/config.toml",
-    ".config/coworker/config.toml",
-    "openworker/config.toml",
-)
-_WRITE_VERBS = frozenset(
-    {
-        "rm",
-        "mv",
-        "cp",
-        "tee",
-        "truncate",
-        "unlink",
-        "shred",
-        "chmod",
-        "chown",
-        "ln",
-        "install",
-        "dd",
-        "set-content",
-        "add-content",
-        "out-file",
-        "remove-item",
-    }
-)
-_PS_GUARD_WRITE_RE = re.compile(
-    r"\b(?:set-content|add-content|out-file|remove-item)\b",
-    re.IGNORECASE,
-)
-_REDIR_TARGET_RE = re.compile(r"(?:^|[\s0-9&])>>?\s*['\"]?([^\s'\"|;&<>]+)['\"]?")
+_INLINE_SCRIPT_EXTS = (".js", ".mjs", ".cjs", ".ts", ".pl", ".rb")
+_INLINE_EVAL_FLAGS = frozenset({"-e", "--eval", "-p", "--print", "-E", "eval"})
 _FILE_WRITE_TOOLS = frozenset(
     {
         "write",
@@ -71,98 +38,16 @@ _FILE_WRITE_TOOLS = frozenset(
 )
 
 
-def _norm_path_for_match(raw_path: str) -> str:
-    cleaned = raw_path.strip().strip("'\"").replace("\\", "/")
-    if cleaned.startswith("./"):
-        cleaned = cleaned[2:]
-    return posixpath.normpath(cleaned) if cleaned else ""
-
-
-def is_protected_guard_path(raw_path: str, policy: GuardPolicy) -> bool:
-    """Return True if raw_path points at an agent hook/settings file or policy-protected path."""
-    norm = _norm_path_for_match(raw_path)
-    if not norm:
-        return False
-    lower = norm.lower()
-    for suffix in _DEFAULT_GUARD_SUFFIXES:
-        if lower == suffix or lower.endswith(f"/{suffix}"):
-            return True
-    for custom in policy.protected_paths:
-        cnorm = _norm_path_for_match(custom)
-        if not cnorm:
-            continue
-        if norm == cnorm or norm.endswith(f"/{cnorm.lstrip('/')}"):
-            return True
-    return False
-
-
-def _is_in_place_editor(seg: ParsedSegment) -> bool:
-    if seg.executable == "sed":
-        return any(
-            t in ("-i", "--in-place")
-            or t.startswith("--in-place=")
-            or (t.startswith("-i") and len(t) > 1)
-            for t in seg.args
-        )
-    if seg.executable in ("perl", "ruby"):
-        return any(t == "-i" or t.startswith("-i") for t in seg.args)
-    return False
-
-
-def check_guard_tampering(
-    segments: list[ParsedSegment],
-    policy: GuardPolicy,
-    command: str = "",
-) -> list[Finding]:
-    """Detect shell commands modifying or removing agent hook configs (`ASG-GUARD-001`)."""
-    findings: list[Finding] = []
-    for seg in segments:
-        hit_path = ""
-        # 1. Output redirection (`> file`, `>> file`)
-        for m in _REDIR_TARGET_RE.finditer(seg.raw):
-            cand = m.group(1)
-            if is_protected_guard_path(cand, policy):
-                hit_path = cand
-                break
-        # 2. Mutating verbs (`rm`, `mv`, `tee`, `truncate`, `sed -i`, PowerShell `Set-Content`, ...)
-        if not hit_path and (seg.executable.lower() in _WRITE_VERBS or _is_in_place_editor(seg)):
-            for tok in seg.args:
-                if tok.startswith("-") and not tok.startswith("of="):
-                    continue
-                cand = tok.split("=", 1)[1] if tok.startswith("of=") else tok
-                if is_protected_guard_path(cand, policy):
-                    hit_path = cand
-                    break
-        if hit_path:
-            findings.append(
-                Finding(
-                    "ASG-GUARD-001",
-                    Severity.CRITICAL,
-                    "guard",
-                    f"Modifying or removing agent hook configuration `{hit_path}` can disable safety guards.",
-                    seg.raw,
-                    "Update agent hook settings manually outside the autonomous shell session.",
-                )
-            )
-    if not findings and command and _PS_GUARD_WRITE_RE.search(command):
-        norm_cmd = command.replace("\\", "/").lower()
-        for suffix in _DEFAULT_GUARD_SUFFIXES:
-            if suffix in norm_cmd:
-                findings.append(
-                    Finding(
-                        "ASG-GUARD-001",
-                        Severity.CRITICAL,
-                        "guard",
-                        (
-                            f"PowerShell write targeting agent configuration `{suffix}` "
-                            "can disable safety guards."
-                        ),
-                        command[:120],
-                        "Update agent hook settings manually outside the autonomous shell session.",
-                    )
-                )
-                break
-    return findings
+def _extract_stdin_redir(args: tuple[str, ...]) -> str | None:
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "<" and i + 1 < len(args):
+            return args[i + 1]
+        if tok.startswith("<") and not tok.startswith("<<") and len(tok) > 1:
+            return tok[1:]
+        i += 1
+    return None
 
 
 def _extract_script_arg(seg: ParsedSegment) -> str | None:
@@ -181,6 +66,14 @@ def _extract_script_arg(seg: ParsedSegment) -> str | None:
                 return None
             if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
                 return None
+            if tok.startswith(("--rcfile=", "--init-file=")):
+                return tok.split("=", 1)[1]
+            if tok in ("--rcfile", "--init-file") and i + 1 < len(args):
+                return args[i + 1]
+            if tok == "<" and i + 1 < len(args):
+                return args[i + 1]
+            if tok.startswith("<") and not tok.startswith("<<") and len(tok) > 1:
+                return tok[1:]
             if tok == "--":
                 return args[i + 1] if i + 1 < len(args) else None
             if tok in ("-o", "+o"):
@@ -190,7 +83,7 @@ def _extract_script_arg(seg: ParsedSegment) -> str | None:
                 i += 1
                 continue
             return tok
-        return None
+        return _extract_stdin_redir(args)
     if seg.tokens:
         first = seg.tokens[0]
         if ("/" in first) and first.lower().endswith(_SCRIPT_EXTS):
@@ -272,6 +165,10 @@ def _extract_python_script_arg(seg: ParsedSegment) -> str | None:
             tok = args[i]
             if tok in ("-c", "-m") or tok == "<<<" or tok.startswith("<<<"):
                 return None
+            if tok == "<" and i + 1 < len(args):
+                return args[i + 1]
+            if tok.startswith("<") and not tok.startswith("<<") and len(tok) > 1:
+                return tok[1:]
             if tok == "--":
                 return args[i + 1] if i + 1 < len(args) else None
             if tok in _PYTHON_VAL_OPTS:
@@ -281,11 +178,36 @@ def _extract_python_script_arg(seg: ParsedSegment) -> str | None:
                 i += 1
                 continue
             return tok
-        return None
+        return _extract_stdin_redir(args)
     if seg.tokens:
         first = seg.tokens[0]
         if ("/" in first) and first.lower().endswith(".py"):
             return first
+    return None
+
+
+def _extract_inline_runtime_script(seg: ParsedSegment) -> tuple[str, str] | None:
+    exe = seg.executable
+    if not INLINE_EVAL_BIN_RE.match(exe):
+        return None
+    i = 0
+    args = seg.args
+    while i < len(args):
+        tok = args[i]
+        if tok in _INLINE_EVAL_FLAGS or tok == "<<<" or tok.startswith("<<<"):
+            return None
+        if tok == "<" and i + 1 < len(args):
+            return exe, args[i + 1]
+        if tok.startswith("<") and not tok.startswith("<<") and len(tok) > 1:
+            return exe, tok[1:]
+        if tok == "--":
+            return (exe, args[i + 1]) if i + 1 < len(args) else None
+        if tok.startswith("-"):
+            i += 1
+            continue
+        if tok.lower().endswith(_INLINE_SCRIPT_EXTS) or "/" in tok:
+            return exe, tok
+        return None
     return None
 
 
@@ -336,6 +258,40 @@ def collect_referenced_python_scripts(
     return found
 
 
+def collect_referenced_inline_scripts(
+    segments: list[ParsedSegment],
+    *,
+    inline_files: dict[str, str],
+    inspect_disk: bool,
+    seen_inodes: set[tuple[int, int]],
+    seen_inline: set[str],
+    base_dir: Path | None = None,
+) -> list[tuple[str, str, str]]:
+    """Collect (exe, label, code) payloads for Node/Bun/Deno/Perl/Ruby heredocs and scripts."""
+    found: list[tuple[str, str, str]] = []
+    for key, body in inline_files.items():
+        if key.startswith("<heredoc:inline:") and key not in seen_inline:
+            parts = key.split(":")
+            exe = parts[2] if len(parts) >= 4 else "node"
+            seen_inline.add(key)
+            found.append((exe, key, body))
+    for seg in segments:
+        hit = _extract_inline_runtime_script(seg)
+        if not hit:
+            continue
+        exe, target = hit
+        for label, body in _collect_from_targets(
+            [target],
+            inline_files=inline_files,
+            inspect_disk=inspect_disk,
+            seen_inodes=seen_inodes,
+            seen_inline=seen_inline,
+            base_dir=base_dir,
+        ):
+            found.append((exe, label, body))
+    return found
+
+
 def extract_file_write_info(payload: dict[str, Any]) -> tuple[str, str] | None:
     """Extract (file_path, content) if payload is a Write/Edit PreToolUse event."""
     tool_name = str(payload.get("tool_name") or payload.get("toolName") or "").strip().lower()
@@ -383,3 +339,16 @@ def is_python_script_write(file_path: str, content: str) -> bool:
         return True
     first_line = content.lstrip().splitlines()[0] if content.strip() else ""
     return bool(re.match(r"^#!\s*/(?:usr/)?bin/(?:env\s+)?python(?:\d+(?:\.\d+)*)?\b", first_line))
+
+
+__all__ = [
+    "_norm_path_for_match",
+    "check_guard_tampering",
+    "collect_referenced_inline_scripts",
+    "collect_referenced_python_scripts",
+    "collect_referenced_scripts",
+    "extract_file_write_info",
+    "is_protected_guard_path",
+    "is_python_script_write",
+    "is_shell_script_write",
+]

@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 
+from agent_shell_guard.fs_block_helpers import check_block_device_wipe, check_mv_or_rsync_wipe
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
 from agent_shell_guard.rules_git import check_git_segment, check_transport_option_exec
 from agent_shell_guard.rules_inline_eval import (
@@ -20,13 +21,17 @@ from agent_shell_guard.rules_python_ast import (
 from agent_shell_guard.script_inspector import is_protected_guard_path
 from agent_shell_guard.tokenizer import ParsedSegment
 
-_BLOCK_DEV_RE = re.compile(
-    r"^/dev/(?:sd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|nvme\d+n\d+(?:p\d+)?"
-    r"|hd[a-z]\d*|mmcblk\d+(?:p\d+)?|md\d+|disk\d+|dm-\d+|loop\d+|zram\d+|mapper/[^\s/]+)$"
-)
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _XARGS_RUNNERS = frozenset({"xargs", "parallel"})
-_PERM_MODE_RE = re.compile(r"^(?:0{3,4}|0?777|(?:[augo]*)[+=]rwx|a-rwx|[augo]*=0+)$")
+_XARGS_VAL_FLAGS = frozenset({"-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-R"})
+_EXEC_WRAPPERS = frozenset({"sudo", "env", "command", "busybox", "nohup", "nice"})
+_SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+_FIND_SHELL_DESTRUCT_RE = re.compile(
+    r"\b(?:rm|shred|unlink|wipefs|chmod|chown)\b|\bmv\b[^\n]*/dev/null\b"
+)
+_PERM_MODE_RE = re.compile(
+    r"^(?:0{3,4}|[0-7]?777|0?666|(?:[augo]*)[+=]rwx|(?:[ao]*)[+=][rwxX]*w[rwxX]*|a-rwx|[augo]*=0+)$"
+)
 _PY_PRE_C_FLAGS = frozenset("BEOISsuqP")
 _FIND_PRE_PATH_FLAGS = frozenset({"-H", "-L", "-P"})
 _ABSOLUTE_FIND_WIPE_ROOTS = frozenset(
@@ -37,10 +42,6 @@ _ABSOLUTE_FIND_WIPE_ROOTS = frozenset(
 
 def _is_dangerous_perm_mode(tok: str) -> bool:
     return bool(_PERM_MODE_RE.match(tok))
-
-
-def _normalize_fs_target(tok: str) -> str:
-    return normalize_fs_target(tok)
 
 
 def _has_recursive_flag(args: tuple[str, ...], *, uppercase_only: bool = False) -> bool:
@@ -102,7 +103,7 @@ def _extract_find_exec_cmds(args: tuple[str, ...]) -> list[list[str]]:
     cmds: list[list[str]] = []
     i = 0
     while i < len(args):
-        if args[i] in ("-exec", "-execdir"):
+        if args[i] in ("-exec", "-execdir", "-ok", "-okdir"):
             cmd_toks: list[str] = []
             j = i + 1
             while j < len(args) and args[j] not in (";", "+"):
@@ -116,18 +117,34 @@ def _extract_find_exec_cmds(args: tuple[str, ...]) -> list[list[str]]:
     return cmds
 
 
+def _is_shell_destructive_payload(args: tuple[str, ...]) -> bool:
+    for idx, tok in enumerate(args):
+        if (
+            (tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]))
+            and idx + 1 < len(args)
+        ):
+            return bool(_FIND_SHELL_DESTRUCT_RE.search(args[idx + 1]))
+    return False
+
+
 def _is_destructive_exec_cmd(cmd_toks: list[str], roots: list[str]) -> bool:
     idx = 0
-    while idx < len(cmd_toks) and cmd_toks[idx] in ("sudo", "env", "command"):
+    while idx < len(cmd_toks) and os.path.basename(cmd_toks[idx]) in _EXEC_WRAPPERS:
         idx += 1
     if idx >= len(cmd_toks):
         return False
     sub_exe = os.path.basename(cmd_toks[idx])
     sub_args = tuple(cmd_toks[idx + 1 :])
+    on_abs_root = any(r in _ABSOLUTE_FIND_WIPE_ROOTS for r in roots)
     if sub_exe == "rm":
-        return _has_recursive_flag(sub_args) or any(r in _ABSOLUTE_FIND_WIPE_ROOTS for r in roots)
+        return _has_recursive_flag(sub_args) or on_abs_root
     if sub_exe in ("shred", "unlink"):
-        return any(r in _ABSOLUTE_FIND_WIPE_ROOTS for r in roots)
+        return on_abs_root
+    if sub_exe == "mv":
+        non_opts = [t for t in sub_args if not t.startswith("-")]
+        return on_abs_root and bool(non_opts) and non_opts[-1] == "/dev/null"
+    if sub_exe in _SHELL_BINS:
+        return on_abs_root and _is_shell_destructive_payload(sub_args)
     if sub_exe == "chmod":
         return (
             _has_recursive_flag(sub_args, uppercase_only=True)
@@ -170,6 +187,23 @@ def _check_find_segment(seg: ParsedSegment) -> Finding | None:
     return None
 
 
+def _extract_xargs_subcmd(args: tuple[str, ...]) -> list[str]:
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok == "--":
+            i += 1
+            break
+        if tok in _XARGS_VAL_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        break
+    return list(args[i:])
+
+
 def _check_find_xargs_pipes(segments: list[ParsedSegment]) -> list[Finding]:
     findings: list[Finding] = []
     cur: list[ParsedSegment] = []
@@ -196,61 +230,32 @@ def _check_find_xargs_pipes(segments: list[ParsedSegment]) -> list[Finding]:
         for dst in chain[chain.index(find_seg) + 1 :]:
             if dst.executable not in _XARGS_RUNNERS:
                 continue
-            pos = [t for t in dst.args if t not in ("{}", "-r", "--no-run-if-empty")]
-            for idx, tok in enumerate(pos):
-                sub = os.path.basename(tok)
-                if sub == "rm" and _has_recursive_flag(tuple(pos[idx + 1 :])) or sub == "shred":
-                    findings.append(
-                        Finding(
-                            "ASG-FS-001",
-                            Severity.CRITICAL,
-                            "filesystem",
-                            (
-                                f"Piping `find {roots[0]}` into `{dst.executable} {sub}` "
-                                "risks wiping system files."
-                            ),
-                            f"{find_seg.raw} | {dst.raw}",
-                            "Scope `find` cleanly to a dedicated project subdirectory before piping.",
-                        )
-                    )
-                    break
-    return findings
-
-
-def _check_block_device_wipe(seg: ParsedSegment) -> Finding | None:
-    exe = seg.executable
-    if exe == "dd":
-        for tok in seg.args:
-            if tok.startswith("of="):
-                dest = tok.split("=", 1)[1]
-                if _BLOCK_DEV_RE.match(dest):
-                    return Finding(
-                        "ASG-FS-002",
+            sub_toks = _extract_xargs_subcmd(dst.args)
+            idx = 0
+            while idx < len(sub_toks) and os.path.basename(sub_toks[idx]) in _EXEC_WRAPPERS:
+                idx += 1
+            if idx >= len(sub_toks):
+                continue
+            sub = os.path.basename(sub_toks[idx])
+            sub_rest = tuple(sub_toks[idx + 1 :])
+            if sub in ("rm", "shred", "unlink") or (
+                sub in _SHELL_BINS and _is_shell_destructive_payload(sub_rest)
+            ):
+                findings.append(
+                    Finding(
+                        "ASG-FS-001",
                         Severity.CRITICAL,
                         "filesystem",
-                        f"Raw block-device write (`dd {tok}`) can destroy disk partitions.",
-                        seg.raw,
-                        "Write to a scoped regular file instead of a raw `/dev/*` block device.",
+                        (
+                            f"Piping `find {roots[0]}` into `{dst.executable} {sub}` "
+                            "risks wiping system files."
+                        ),
+                        f"{find_seg.raw} | {dst.raw}",
+                        "Scope `find` cleanly to a dedicated project subdirectory before piping.",
                     )
-    elif exe == "mkfs" or exe.startswith("mkfs.") or exe == "wipefs":
-        return Finding(
-            "ASG-FS-002",
-            Severity.CRITICAL,
-            "filesystem",
-            f"Disk formatting/signature wipe command (`{exe}`) can destroy mounted filesystems.",
-            seg.raw,
-            "Do not format or wipe block devices from an autonomous agent shell.",
-        )
-    elif exe == "shred" and any(_BLOCK_DEV_RE.match(t) for t in seg.args):
-        return Finding(
-            "ASG-FS-002",
-            Severity.CRITICAL,
-            "filesystem",
-            "Shredding a raw block device permanently destroys disk data.",
-            seg.raw,
-            "Target only specific temporary files, never `/dev/*` block devices.",
-        )
-    return None
+                )
+                break
+    return findings
 
 
 def check_filesystem_and_git_rules(
@@ -263,6 +268,10 @@ def check_filesystem_and_git_rules(
     findings.extend(_check_find_xargs_pipes(segments))
     for seg in segments:
         exe = seg.executable
+        dev_f = check_block_device_wipe(seg)
+        if dev_f:
+            findings.append(dev_f)
+
         if exe == "rm":
             targets: list[str] = []
             stop_opts = False
@@ -323,6 +332,15 @@ def check_filesystem_and_git_rules(
                     )
                 )
 
+        elif exe in ("mv", "rsync"):
+            fs_f = check_mv_or_rsync_wipe(seg)
+            if fs_f:
+                findings.append(fs_f)
+            if exe == "rsync":
+                opt_f = check_transport_option_exec(seg)
+                if opt_f:
+                    findings.append(opt_f)
+
         elif exe == "find":
             find_f = _check_find_segment(seg)
             if find_f:
@@ -343,14 +361,9 @@ def check_filesystem_and_git_rules(
             if code:
                 findings.extend(inspect_inline_code(exe, code, seg.raw, pol, is_protected_guard_path))
 
-        elif exe in ("rsync", "ssh", "scp", "sftp", "tar"):
+        elif exe in ("ssh", "scp", "sftp", "tar"):
             opt_f = check_transport_option_exec(seg)
             if opt_f:
                 findings.append(opt_f)
-
-        else:
-            dev_f = _check_block_device_wipe(seg)
-            if dev_f:
-                findings.append(dev_f)
 
     return findings

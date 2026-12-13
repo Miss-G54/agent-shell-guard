@@ -17,10 +17,12 @@ from agent_shell_guard.rules import (
     check_package_supply_chain,
     check_persistence_and_evasion,
 )
+from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_python_ast import inspect_python_source
 from agent_shell_guard.script_inspector import (
     _norm_path_for_match,
     check_guard_tampering,
+    collect_referenced_inline_scripts,
     collect_referenced_python_scripts,
     collect_referenced_scripts,
     extract_file_write_info,
@@ -166,6 +168,25 @@ def _collect_raw_findings(
                         f"{pf.message} (via script `{label}`)",
                         pf.segment,
                         pf.remediation,
+                    )
+                )
+        for inl_exe, label, inl_body in collect_referenced_inline_scripts(
+            segments,
+            inline_files=inline_files,
+            inspect_disk=pol.inspect_scripts,
+            seen_inodes=seen_inodes,
+            seen_inline=seen_inline,
+            base_dir=base_dir,
+        ):
+            for inf in inspect_inline_code(inl_exe, inl_body, label, pol, is_protected_guard_path):
+                raw_findings.append(
+                    Finding(
+                        inf.rule_id,
+                        inf.severity,
+                        inf.category,
+                        f"{inf.message} (via script `{label}`)",
+                        inf.segment,
+                        inf.remediation,
                     )
                 )
     return _remap_extra_path_findings(raw_findings, pol)

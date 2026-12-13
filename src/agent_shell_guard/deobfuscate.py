@@ -31,12 +31,19 @@ _HEREDOC_PYTHON_RE = re.compile(
     r"(?:^|[;&|]\s*)(?:(?:sudo|env|command|nohup|setsid|doas)\s+)*"
     r"(?:[\w./-]+/)?python(?:\d+(?:\.\d+)*)?\b"
 )
-_HEREDOC_REDIR_RE = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*['\"]?([^\s'\"|;&<>]+)['\"]?")
+_HEREDOC_INLINE_RE = re.compile(
+    r"(?:^|[;&|]\s*)(?:(?:sudo|env|command|nohup|setsid|doas)\s+)*"
+    r"(?:[\w./-]+/)?(node|nodejs|bun|deno|tsx|ts-node|perl(?:\d+(?:\.\d+)*)?|ruby(?:\d+(?:\.\d+)*)?)\b"
+)
+_HEREDOC_REDIR_RE = re.compile(
+    r"(?:>>?|>\||\btee\s+(?:(?:-a|--append)\s+)?)\s*['\"]?([^\s'\"|;&<>]+)['\"]?"
+)
 _LITERAL_ASSIGN_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 _DECL_PREFIXES = frozenset({"export", "local", "readonly", "declare", "typeset"})
 _RESERVED_VARS = frozenset({"HOME", "PATH", "USER", "PWD", "OLDPWD", "SHELL", "IFS", "TERM", "TMPDIR"})
 _IFS_RE = re.compile(r"\$\{IFS\}|\$IFS(?![A-Za-z0-9_])")
 _VAR_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)")
+_PARAM_DEFAULT_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(:?[-=])([^$`{}]{1,64})\}")
 _MAX_FOLDED_VARS = 24
 
 
@@ -182,12 +189,31 @@ def _replace_outside_single_quotes(text: str, replacer) -> str:
     return "".join(out)
 
 
+def _subst_known_vars(chunk: str, env: dict[str, str]) -> str:
+    def _one_default(match: re.Match[str]) -> str:
+        key, op, default = match.group(1), match.group(2), match.group(3)
+        if key in _RESERVED_VARS:
+            return match.group(0)
+        if key in env and (env[key] or not op.startswith(":")):
+            return env[key]
+        return default
+
+    res = _PARAM_DEFAULT_RE.sub(_one_default, chunk)
+    if not env:
+        return res
+
+    def _one_var(match: re.Match[str]) -> str:
+        key = match.group(1) or match.group(2)
+        return env.get(key, match.group(0))
+
+    return _VAR_REF_RE.sub(_one_var, res)
+
+
 def expand_ifs_and_simple_vars(command: str) -> str:
-    """Expand unquoted $IFS/${IFS} to spaces and fold simple literal VAR=val assignments."""
+    """Expand unquoted $IFS/${IFS} to spaces, fold chained literal vars, and resolve ${var:-def}."""
     if "$" not in command:
         return command
 
-    # First replace unquoted $IFS / ${IFS} with a space separator.
     def _ifs_sub(chunk: str, in_double: bool) -> str:
         if in_double or "IFS" not in chunk:
             return chunk
@@ -195,7 +221,6 @@ def expand_ifs_and_simple_vars(command: str) -> str:
 
     expanded = _replace_outside_single_quotes(command, _ifs_sub)
 
-    # Collect simple top-level literal assignments like `a=rm; export b="/etc"`.
     env: dict[str, str] = {}
     for piece in re.split(r"[;\n]|&&|\|\|", expanded):
         part = piece.strip()
@@ -216,22 +241,19 @@ def expand_ifs_and_simple_vars(command: str) -> str:
             if not m:
                 break
             name, val = m.group(1), m.group(2)
-            if name in _RESERVED_VARS or "$" in val or "`" in val:
+            if name in _RESERVED_VARS or "`" in val:
+                continue
+            if "$" in val:
+                val = _subst_known_vars(val, env)
+            if "$" in val:
                 continue
             if len(val) <= 128 and len(env) < _MAX_FOLDED_VARS:
                 env[name] = val
 
-    if not env:
+    if not env and not _PARAM_DEFAULT_RE.search(expanded):
         return expanded
 
-    def _var_sub(chunk: str, _in_double: bool) -> str:
-        def _one(match: re.Match[str]) -> str:
-            key = match.group(1) or match.group(2)
-            return env.get(key, match.group(0))
-
-        return _VAR_REF_RE.sub(_one, chunk)
-
-    return _replace_outside_single_quotes(expanded, _var_sub)
+    return _replace_outside_single_quotes(expanded, lambda chunk, _d: _subst_known_vars(chunk, env))
 
 
 def extract_heredocs(command: str) -> HeredocResult:
@@ -249,7 +271,6 @@ def extract_heredocs(command: str) -> HeredocResult:
     while i < n:
         line = lines[i]
         kept_lines.append(line)
-        # Skip here-strings (<<<)
         cleaned_for_match = line.replace("<<<", "   ")
         matches = list(_HEREDOC_START_RE.finditer(cleaned_for_match))
         i += 1
@@ -257,6 +278,7 @@ def extract_heredocs(command: str) -> HeredocResult:
             continue
         is_shell = bool(_HEREDOC_SHELL_RE.search(line))
         is_python = bool(_HEREDOC_PYTHON_RE.search(cleaned_for_match))
+        inline_m = None if (is_shell or is_python) else _HEREDOC_INLINE_RE.search(cleaned_for_match)
         redir_targets = [m.group(1) for m in _HEREDOC_REDIR_RE.finditer(cleaned_for_match)]
 
         for m in matches:
@@ -277,6 +299,8 @@ def extract_heredocs(command: str) -> HeredocResult:
                 exec_bodies.append(body)
             elif is_python:
                 inline_files[f"<heredoc:python:{len(inline_files)}>.py"] = body
+            elif inline_m is not None:
+                inline_files[f"<heredoc:inline:{inline_m.group(1)}:{len(inline_files)}>"] = body
             for tgt in redir_targets:
                 inline_files[tgt] = body
                 inline_files[os.path.basename(tgt)] = body
