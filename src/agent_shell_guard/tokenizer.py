@@ -1,9 +1,6 @@
 """Deterministic shell command segmenter, wrapper stripper, and subshell extractor."""
 from __future__ import annotations
 
-import os
-import re
-import shlex
 from dataclasses import dataclass
 
 from agent_shell_guard.deobfuscate import (
@@ -12,37 +9,23 @@ from agent_shell_guard.deobfuscate import (
     extract_heredocs,
 )
 from agent_shell_guard.parser_budget import MAX_PARSE_DEPTH, MAX_PIPELINE_SEGMENTS
+from agent_shell_guard.wrapper_strip import (
+    extract_shell_c_payload,
+    safe_shlex_split,
+    space_unquoted_herestrings,
+    strip_wrappers,
+)
 
-_WRAPPER_BINS = frozenset(
-    {
-        "sudo",
-        "doas",
-        "env",
-        "command",
-        "builtin",
-        "nohup",
-        "setsid",
-        "nice",
-        "ionice",
-        "stdbuf",
-        "strace",
-        "ltrace",
-        "unshare",
-        "chroot",
-        "taskset",
-        "chrt",
-        "flock",
-        "caffeinate",
-        "time",
-        "exec",
-    }
-)
-_WRAPPER_VAL_OPTS = frozenset(
-    {"-u", "--user", "-g", "--group", "-C", "-n", "-t", "-k", "-s", "-i", "-o", "-e", "-c", "-p", "-S", "-R"}
-)
-_CONTROL_PREFIXES = frozenset({"do", "then", "else", "elif", "!", "{", "}"})
-_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
-_SHELL_C_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
+__all__ = [
+    "ParsedSegment",
+    "extract_subshells",
+    "parse_command",
+    "parse_command_with_budget",
+    "parse_command_with_heredocs",
+    "split_pipeline_segments",
+    "split_pipeline_with_seps",
+    "strip_wrappers",
+]
 
 
 @dataclass(frozen=True)
@@ -55,32 +38,48 @@ class ParsedSegment:
     prev_sep: str = ""
 
 
+def _is_balanced_outer_pair(text: str, opener: str, closer: str) -> bool:
+    depth = 0
+    in_s = False
+    in_d = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and not in_s and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif not in_s and not in_d:
+            if ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if depth == 0 and i < n - 1:
+                    return False
+                if depth < 0:
+                    return False
+        i += 1
+    return depth == 0
+
+
 def _unwrap_group(segment: str) -> str:
     """Strip one balanced outer shell grouping layer `( ... )` or `{ ...; }`."""
     cur = segment.strip()
     if len(cur) < 2:
         return cur
-    if cur[0] == "(" and cur[-1] == ")":
-        depth = 0
-        in_s = False
-        in_d = False
-        balanced = True
-        for idx, ch in enumerate(cur):
-            if ch == "'" and not in_d:
-                in_s = not in_s
-            elif ch == '"' and not in_s:
-                in_d = not in_d
-            elif not in_s and not in_d:
-                if ch == "(":
-                    depth += 1
-                elif ch == ")":
-                    depth -= 1
-                    if depth == 0 and idx < len(cur) - 1:
-                        balanced = False
-                        break
-        if balanced and depth == 0:
-            return cur[1:-1].strip()
-    if cur.startswith("{") and cur.endswith("}") and (len(cur) > 2 and cur[1] in " \t\n"):
+    if cur[0] == "(" and cur[-1] == ")" and _is_balanced_outer_pair(cur, "(", ")"):
+        return cur[1:-1].strip()
+    if (
+        cur.startswith("{")
+        and cur.endswith("}")
+        and len(cur) > 2
+        and cur[1] in " \t\n"
+        and _is_balanced_outer_pair(cur, "{", "}")
+    ):
         return cur[1:-1].strip().rstrip(";").strip()
     return cur
 
@@ -162,6 +161,7 @@ def extract_subshells(
                             budget_hits.append(f"backtick nesting exceeds depth {MAX_PARSE_DEPTH}")
                         return found
                     found.append(inner)
+                    found.extend(extract_subshells(inner, max_depth - 1, budget_hits=budget_hits))
                 i = j + 1
                 continue
         i += 1
@@ -213,7 +213,7 @@ def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
                     pending_sep = two
                     i += 2
                     continue
-                if two == ">|":
+                if two in (">|", ">&", "<&", "&>"):
                     buf.append(two)
                     i += 2
                     continue
@@ -225,7 +225,7 @@ def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
                     pending_sep = "|"
                     i += 2
                     continue
-                if ch in (";", "|", "\n"):
+                if ch in (";", "|", "\n", "&"):
                     seg = "".join(buf).strip()
                     if seg:
                         segments.append((pending_sep, seg))
@@ -243,75 +243,8 @@ def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
 
 
 def split_pipeline_segments(command: str) -> list[str]:
-    """Split a shell command on unquoted control/pipeline separators (`&&`, `||`, `;`, `|`, `\\n`)."""
+    """Split a shell command on unquoted control/pipeline separators (`&&`, `||`, `;`, `|`, `&`, `\\n`)."""
     return [seg for _, seg in split_pipeline_with_seps(command)]
-
-
-def _safe_shlex_split(segment: str) -> list[str]:
-    try:
-        return shlex.split(segment, comments=False, posix=True)
-    except ValueError:
-        return segment.split()
-
-
-def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
-    """Strip leading shell keywords, env assignments, and wrapper binaries."""
-    idx = 0
-    n = len(tokens)
-    while idx < n:
-        tok = tokens[idx]
-        if tok in _CONTROL_PREFIXES or _ASSIGN_RE.match(tok):
-            idx += 1
-            continue
-        base = os.path.basename(tok)
-        if base in _WRAPPER_BINS:
-            next_idx = idx + 1
-            while next_idx < n and (
-                tokens[next_idx].startswith("-") or (base == "env" and _ASSIGN_RE.match(tokens[next_idx]))
-            ):
-                opt = tokens[next_idx]
-                if opt == "--":
-                    next_idx += 1
-                    break
-                next_idx += 2 if opt in _WRAPPER_VAL_OPTS else 1
-            if base in ("chroot", "flock") and next_idx < n:
-                next_idx += 1  # skip rootdir or lockfile
-            if next_idx >= n:
-                return base, tuple(tokens[idx + 1 :])
-            idx = next_idx
-            continue
-        if base == "timeout":
-            idx += 1
-            while idx < n and tokens[idx].startswith("-"):
-                opt = tokens[idx]
-                idx += 2 if opt in _WRAPPER_VAL_OPTS else 1
-            if idx < n:
-                idx += 1  # skip duration argument
-            continue
-        break
-    if idx >= n:
-        return "", ()
-    return os.path.basename(tokens[idx]), tuple(tokens[idx + 1 :])
-
-
-def _extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
-    if exe == "eval" and args:
-        return " ".join(args)
-    if exe not in _SHELL_C_BINS:
-        return None
-    i = 0
-    while i < len(args):
-        tok = args[i]
-        if tok == "<<<":
-            return args[i + 1] if i + 1 < len(args) else None
-        if tok.startswith("<<<") and len(tok) > 3:
-            return tok[3:]
-        if tok == "--":
-            break
-        if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
-            return args[i + 1] if i + 1 < len(args) else None
-        i += 1
-    return None
 
 
 def _extend_nested_segments(
@@ -377,7 +310,7 @@ def _append_segment_and_nested(
         )
         return
 
-    toks = _safe_shlex_split(unwrapped)
+    toks = safe_shlex_split(space_unquoted_herestrings(unwrapped))
     while toks and toks[-1] == "}":
         toks.pop()
     exe, args = strip_wrappers(toks)
@@ -391,7 +324,7 @@ def _append_segment_and_nested(
             prev_sep=sep,
         )
     )
-    nested = _extract_shell_c_payload(exe, args)
+    nested = extract_shell_c_payload(exe, args)
     if nested:
         if max_depth <= 1:
             if budget_hits is not None:

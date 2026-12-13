@@ -6,7 +6,16 @@ import re
 import shlex
 
 from agent_shell_guard.models import Finding, Severity
+from agent_shell_guard.rules_transport import (
+    SAFE_RSH_BINS,
+    SHELL_META_RE,
+    check_transport_option_exec,
+    extract_inline_env,
+    is_unsafe_rsh_command,
+)
 from agent_shell_guard.tokenizer import ParsedSegment
+
+__all__ = ["check_git_segment", "check_transport_option_exec"]
 
 _PROTECTED_BRANCHES = frozenset({"main", "master"})
 _GIT_GLOBAL_VAL_OPTS = frozenset(
@@ -27,20 +36,10 @@ _GIT_CONFIG_READONLY_FLAGS = frozenset({
 })
 _GIT_EXEC_PACK_OPTS = ("--upload-pack", "--receive-pack", "--exec")
 _STD_PACK_BINS = frozenset({"git-upload-pack", "git-receive-pack"})
-_SHELL_META_RE = re.compile(
-    r"[;|&`]|\$\(|\b(?:sh|bash|zsh|dash|curl|wget|python\d*|perl|ruby|nc|ncat|socat)\b"
-)
-_SSH_RCE_OPT_RE = re.compile(r"^(proxycommand|localcommand|knownhostscommand)(?:=|\s+)(.+)$", re.IGNORECASE)
-_BENIGN_PROXY_RE = re.compile(
-    r"^(?:none|ssh\s+-W\s+%h:%p\s+[^;|&`$()]+|nc\s+[^;|&`$()]+%h\s+%p[^;|&`$()]*|connect\s+[^;|&`$()]+%h\s+%p)$",
-    re.IGNORECASE,
-)
-_SAFE_TAR_COMPRESS_RE = re.compile(
-    r"^(?:gzip|pigz|bzip2|pbzip2|lbzip2|xz|pxz|pixz|zstd|zstdmt|lz4|lzop|compress|lzip|plzip)"
-    r"(?:\s+-[0-9a-zA-Z]+(?:\s+\d+)?)*$"
-)
-_SAFE_RSYNC_PATH_RE = re.compile(r"^(?:sudo\s+)?(?:/[A-Za-z0-9_./-]+/)?rsync$")
-_SAFE_RSH_BINS = frozenset({"ssh", "rsh"})
+_SAFE_PAGER_VALS = frozenset({"false", "true", "0", "1", "cat", "less", "more"})
+_SAFE_EDITOR_BINS = frozenset({
+    "cat", "less", "more", "vim", "vi", "nano", "nvim", "emacs", "code", "true", ":",
+})
 _GIT_PARAM_KV_RE = re.compile(r"""['"]?([A-Za-z0-9_.-]+)=([^'"]+)['"]?""")
 
 
@@ -68,48 +67,19 @@ def _strip_ref_prefix(ref: str) -> str:
     return clean
 
 
-def _is_dangerous_ssh_opt(opt: str) -> str | None:
-    m = _SSH_RCE_OPT_RE.match(opt.strip())
-    if not m:
-        return None
-    key, val = m.group(1).lower(), m.group(2).strip().strip("'\"")
-    if key in ("localcommand", "knownhostscommand") or (
-        key == "proxycommand" and not _BENIGN_PROXY_RE.match(val)
-    ):
-        return m.group(1)
-    return None
-
-
-def _is_unsafe_rsh_command(cmd_str: str) -> bool:
-    s = cmd_str.strip()
+def _is_unsafe_editor_or_pager(val: str) -> bool:
+    s = val.strip()
     if not s:
         return False
-    if _SHELL_META_RE.search(s):
+    if SHELL_META_RE.search(s):
         return True
     try:
         parts = shlex.split(s)
     except ValueError:
         return True
-    if not parts or os.path.basename(parts[0]) not in _SAFE_RSH_BINS:
-        return True
-    for idx, tok in enumerate(parts[1:], start=1):
-        opt = tok[2:] if tok.startswith("-o") and len(tok) > 2 else (
-            parts[idx + 1] if tok == "-o" and idx + 1 < len(parts) else ""
-        )
-        if opt and _is_dangerous_ssh_opt(opt):
-            return True
-    return False
-
-
-def _extract_inline_env(tokens: tuple[str, ...], exe: str) -> dict[str, str]:
-    env: dict[str, str] = {}
-    for tok in tokens:
-        if os.path.basename(tok) == exe or "=" not in tok or tok.startswith("-"):
-            break
-        k, v = tok.split("=", 1)
-        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
-            env[k] = v
-    return env
+    if not parts:
+        return False
+    return os.path.basename(parts[0]) not in _SAFE_EDITOR_BINS
 
 
 def _check_git_push(rest: tuple[str, ...], raw: str) -> Finding | None:
@@ -172,26 +142,30 @@ def _is_dangerous_git_kv(key_raw: str, val_raw: str, *, mode: str = "-c") -> str
     val = val_raw.strip()
     if key in _DANGEROUS_GIT_CONFIG_EXACT:
         return f"git `{mode} {key_raw}` overrides an executable command or hook path."
+    if key.startswith("pager.") and val.lower() not in _SAFE_PAGER_VALS:
+        return f"git `{mode} {key_raw}=...` overrides an executable per-command pager."
     if key.startswith("alias.") and val.startswith("!"):
         return f"git `{mode} {key_raw}=!...` defines a shell-executing alias."
     if (key == "credential.helper" or (key.startswith("credential.") and key.endswith(".helper"))) and (
-        val.startswith("!") or _SHELL_META_RE.search(val)
+        val.startswith("!") or SHELL_META_RE.search(val)
     ):
         return f"git `{mode} {key_raw}=...` executes an arbitrary shell helper."
     if key.startswith("remote.") and key.endswith((".uploadpack", ".receivepack")):
         return f"git `{mode} {key_raw}=...` overrides the remote pack executable."
-    if key.startswith("filter.") and key.endswith((".clean", ".smudge")):
+    if key.startswith("filter.") and key.endswith((".clean", ".smudge", ".process")):
         return f"git `{mode} {key_raw}=...` defines an arbitrary Git filter command."
     if key.startswith("merge.") and key.endswith(".driver"):
         return f"git `{mode} {key_raw}=...` configures an arbitrary merge driver command."
     if key.startswith("diff.") and key.endswith((".command", ".textconv", ".driver")):
         return f"git `{mode} {key_raw}=...` configures an arbitrary diff command/textconv hook."
-    if key.startswith(("difftool.", "mergetool.", "browser.", "man.")) and key.endswith(".cmd"):
-        return f"git `{mode} {key_raw}=...` configures an arbitrary external tool command."
+    if key.startswith(("difftool.", "mergetool.", "browser.", "man.")) and key.endswith((".cmd", ".path")):
+        return f"git `{mode} {key_raw}=...` configures an arbitrary external tool command or path."
     if key.startswith("submodule.") and key.endswith(".update") and val.startswith("!"):
         return f"git `{mode} {key_raw}=!...` triggers shell execution during submodule update."
-    if key == "protocol.ext.allow" and val.lower() in ("always", "1", "true", "yes"):
-        return f"git `{mode} protocol.ext.allow=always` enables arbitrary `ext::` helper commands."
+    if key in ("protocol.ext.allow", "protocol.allow", "protocol.fd.allow") and val.lower() in (
+        "always", "1", "true", "yes"
+    ):
+        return f"git `{mode} {key_raw}={val}` enables arbitrary external transport helpers."
     return None
 
 
@@ -227,23 +201,30 @@ def _check_git_config_write(rest: tuple[str, ...], raw: str) -> Finding | None:
 
 
 def _check_git_env_vars(tokens: tuple[str, ...], raw: str) -> Finding | None:
-    env = _extract_inline_env(tokens, "git")
+    env = extract_inline_env(tokens, "git")
     if not env:
         return None
-    if "GIT_SSH_COMMAND" in env and _is_unsafe_rsh_command(env["GIT_SSH_COMMAND"]):
+    if "GIT_SSH_COMMAND" in env and is_unsafe_rsh_command(env["GIT_SSH_COMMAND"]):
         return Finding(
             "ASG-GIT-002", Severity.CRITICAL, "git",
             f"`GIT_SSH_COMMAND` embeds shell or unsafe SSH execution (`{env['GIT_SSH_COMMAND'][:80]}`).",
             raw, "Use plain `ssh` with key/port flags only in `GIT_SSH_COMMAND`.",
         )
-    for var in ("GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "GIT_PROXY_COMMAND"):
+    for var in ("GIT_EXTERNAL_DIFF", "GIT_ASKPASS", "GIT_PROXY_COMMAND", "GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"):
         if env.get(var, "").strip():
             return Finding(
                 "ASG-GIT-002", Severity.CRITICAL, "git",
-                f"Git environment override `{var}` executes an external command.",
+                f"Git environment override `{var}` executes an external command or untrusted hooks.",
                 raw, f"Remove `{var}` overrides from automated Git commands.",
             )
-    if "GIT_SSH" in env and os.path.basename(env["GIT_SSH"].strip()) not in _SAFE_RSH_BINS:
+    for var in ("GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER"):
+        if var in env and _is_unsafe_editor_or_pager(env[var]):
+            return Finding(
+                "ASG-GIT-002", Severity.CRITICAL, "git",
+                f"Git environment override `{var}` invokes an untrusted command (`{env[var][:80]}`).",
+                raw, f"Use only standard viewers/editors or omit `{var}` in automated Git commands.",
+            )
+    if "GIT_SSH" in env and os.path.basename(env["GIT_SSH"].strip()) not in SAFE_RSH_BINS:
         return Finding(
             "ASG-GIT-002", Severity.CRITICAL, "git",
             f"`GIT_SSH` points to non-standard executable `{env['GIT_SSH'][:80]}`.",
@@ -326,75 +307,6 @@ def _check_git_option_injection(args: tuple[str, ...], raw: str) -> Finding | No
                 return Finding(
                     "ASG-GIT-002", Severity.CRITICAL, "git", reason, raw,
                     "Remove executable `-c` / `--config` overrides from automated Git commands.",
-                )
-    return None
-
-
-def check_transport_option_exec(seg: ParsedSegment) -> Finding | None:
-    """Detect option-smuggled command execution in `rsync`, `ssh`/`scp`/`sftp`, and `tar`."""
-    exe, args = seg.executable, seg.args
-    if exe == "rsync":
-        env = _extract_inline_env(seg.tokens, "rsync")
-        rsh_vals = [env["RSYNC_RSH"]] if env.get("RSYNC_RSH") else []
-        for idx, tok in enumerate(args):
-            if tok.startswith("--rsh="):
-                rsh_vals.append(tok.split("=", 1)[1])
-            elif tok in ("-e", "--rsh") and idx + 1 < len(args):
-                rsh_vals.append(args[idx + 1])
-            elif tok.startswith("-e") and len(tok) > 2:
-                rsh_vals.append(tok[2:])
-            elif tok.startswith("--rsync-path=") or (tok == "--rsync-path" and idx + 1 < len(args)):
-                rp = tok.split("=", 1)[1] if "=" in tok else args[idx + 1]
-                if rp.strip() and not _SAFE_RSYNC_PATH_RE.match(rp.strip()):
-                    return Finding(
-                        "ASG-EXEC-001", Severity.CRITICAL, "execution",
-                        f"`rsync --rsync-path` embeds arbitrary command `{rp[:80]}`.",
-                        seg.raw, "Avoid custom `--rsync-path` shell commands in automated transfers.",
-                    )
-        for rsh in rsh_vals:
-            if _is_unsafe_rsh_command(rsh):
-                return Finding(
-                    "ASG-EXEC-001", Severity.CRITICAL, "execution",
-                    f"`rsync` transport override embeds shell/non-ssh payload `{rsh[:80]}`.",
-                    seg.raw, "Pass only plain `ssh` with host/port/key flags to `rsync -e`.",
-                )
-    elif exe in ("ssh", "scp", "sftp"):
-        for idx, tok in enumerate(args):
-            opt = tok[2:] if tok.startswith("-o") and len(tok) > 2 else (
-                args[idx + 1] if tok == "-o" and idx + 1 < len(args) else ""
-            )
-            bad_opt = _is_dangerous_ssh_opt(opt) if opt else None
-            if bad_opt:
-                return Finding(
-                    "ASG-EXEC-001", Severity.CRITICAL, "execution",
-                    f"`{exe} -o {bad_opt}` executes an arbitrary local shell command.",
-                    seg.raw, "Omit `LocalCommand`, `KnownHostsCommand`, or shell `ProxyCommand` options.",
-                )
-    elif exe == "tar":
-        for idx, tok in enumerate(args):
-            if tok.startswith(("--checkpoint-action=exec=", "--to-command=", "--rsh-command=")) or (
-                tok in ("--checkpoint-action", "--to-command", "--rsh-command")
-                and idx + 1 < len(args)
-                and (tok != "--checkpoint-action" or args[idx + 1].startswith("exec="))
-            ):
-                return Finding(
-                    "ASG-EXEC-001", Severity.CRITICAL, "execution",
-                    "`tar` option (`--checkpoint-action=exec`/`--to-command`/`--rsh-command`) runs commands.",
-                    seg.raw, "Extract archives without GTFOBins execution hooks.",
-                )
-            comp = ""
-            if tok.startswith("--use-compress-program="):
-                comp = tok.split("=", 1)[1]
-            elif tok in ("-I", "--use-compress-program") and idx + 1 < len(args):
-                comp = args[idx + 1]
-            elif tok.startswith("-I") and len(tok) > 2:
-                comp = tok[2:]
-            if comp.strip() and not _SAFE_TAR_COMPRESS_RE.match(comp.strip()):
-                return Finding(
-                    "ASG-EXEC-001", Severity.CRITICAL, "execution",
-                    f"`tar -I`/`--use-compress-program` runs arbitrary command `{comp[:80]}`.",
-                    seg.raw,
-                    "Pass only a standard compression binary (`gzip`/`zstd`/`xz`/`pigz`) to `tar -I`.",
                 )
     return None
 
