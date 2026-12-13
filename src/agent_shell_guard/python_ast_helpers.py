@@ -1,4 +1,4 @@
-"""Static folding, binding resolution, and open-flag helpers for `rules_python_ast`."""
+"""Binding resolution, dynamic reflection, payload decoding, and open-flag helpers for `rules_python_ast`."""
 from __future__ import annotations
 
 import ast
@@ -7,8 +7,28 @@ import binascii
 import codecs
 import os
 
-_MAX_DECODE_LEN = 8192
-_MAX_FOLD_DEPTH = 12
+from agent_shell_guard.python_ast_fold import (
+    _MAX_DECODE_LEN,
+    _MAX_FOLD_DEPTH,
+    _const_bytes_or_str,
+    _fold_bytes_list,
+    _fold_int,
+    call_arg,
+    const_str,
+)
+
+__all__ = [
+    "STAR_EXPORTS",
+    "_fold_int",
+    "call_arg",
+    "collect_bindings",
+    "const_str",
+    "decode_encoded_payload",
+    "is_os_open_write",
+    "is_write_open",
+    "resolve_fq_name",
+]
+
 _WRITE_MODES = frozenset({"w", "a", "x", "+"})
 _OS_WRITE_FLAG_NAMES = frozenset({"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"})
 _OS_WRITE_MASK = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
@@ -16,17 +36,17 @@ _OS_WRITE_MASK = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
 STAR_EXPORTS: dict[str, tuple[str, ...]] = {
     "os": (
         "system", "popen", "remove", "unlink", "rename", "replace", "removedirs",
-        "truncate", "open", "posix_spawn", "posix_spawnp",
+        "truncate", "open", "chmod", "posix_spawn", "posix_spawnp",
         "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
         "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
     ),
-    "posix": ("system", "popen", "remove", "unlink", "rename", "replace", "truncate", "open"),
+    "posix": ("system", "popen", "remove", "unlink", "rename", "replace", "truncate", "open", "chmod"),
     "nt": ("system", "remove", "unlink", "rename", "replace", "truncate", "open"),
     "shutil": ("rmtree", "copy", "copy2", "copyfile", "move"),
     "subprocess": ("run", "Popen", "call", "check_call", "check_output", "getoutput", "getstatusoutput"),
     "asyncio": ("create_subprocess_shell", "create_subprocess_exec"),
     "pty": ("spawn",),
-    "builtins": ("eval", "exec", "compile", "__import__", "getattr", "open"),
+    "builtins": ("eval", "exec", "compile", "__import__", "getattr", "open", "vars", "globals", "locals"),
     "io": ("open",),
     "pathlib": ("Path", "PurePosixPath"),
 }
@@ -45,122 +65,8 @@ def _norm_builtins(ref: str) -> str:
     if ref == "__builtins__":
         return "builtins"
     if ref.startswith("__builtins__."):
-        return "builtins." + ref[len("__builtins__."):]
+        return "builtins." + ref[len("__builtins__.") :]
     return ref
-
-
-def call_arg(node: ast.Call, idx: int, kw_names: tuple[str, ...] = ()) -> ast.AST | None:
-    """Return positional argument `idx` or matching keyword argument from a Call node."""
-    if len(node.args) > idx:
-        return node.args[idx]
-    for kw in node.keywords:
-        if kw.arg in kw_names:
-            return kw.value
-    return None
-
-
-def _fold_int(node: ast.AST) -> int | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, int) and not isinstance(node.value, bool):
-        return node.value
-    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-        inner = _fold_int(node.operand)
-        return -inner if inner is not None else None
-    return None
-
-
-def const_str(node: ast.AST, str_vars: dict[str, str], depth: int = 0) -> str | None:
-    """Statically fold Python string expressions (concat, f-strings, slices, join, chr, Path)."""
-    if depth > _MAX_FOLD_DEPTH:
-        return None
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value[:_MAX_DECODE_LEN]
-    if isinstance(node, ast.Name):
-        return str_vars.get(node.id)
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = const_str(node.left, str_vars, depth + 1), const_str(node.right, str_vars, depth + 1)
-        if left is not None and right is not None and len(left) + len(right) <= _MAX_DECODE_LEN:
-            return left + right
-        return None
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
-        ls, ri = const_str(node.left, str_vars, depth + 1), _fold_int(node.right)
-        if (
-            ls is not None
-            and ri is not None
-            and 0 <= ri <= _MAX_DECODE_LEN
-            and len(ls) * ri <= _MAX_DECODE_LEN
-        ):
-            return ls * ri
-        li, rs = _fold_int(node.left), const_str(node.right, str_vars, depth + 1)
-        if (
-            rs is not None
-            and li is not None
-            and 0 <= li <= _MAX_DECODE_LEN
-            and len(rs) * li <= _MAX_DECODE_LEN
-        ):
-            return rs * li
-        return None
-    if isinstance(node, ast.JoinedStr):
-        parts: list[str] = []
-        total = 0
-        for val in node.values:
-            inner = (
-                const_str(val.value, str_vars, depth + 1)
-                if isinstance(val, ast.FormattedValue)
-                else const_str(val, str_vars, depth + 1)
-            )
-            if inner is None or (total := total + len(inner)) > _MAX_DECODE_LEN:
-                return None
-            parts.append(inner)
-        return "".join(parts)
-    if isinstance(node, ast.Subscript):
-        base = const_str(node.value, str_vars, depth + 1)
-        if base is None:
-            return None
-        if isinstance(node.slice, ast.Slice):
-            lo = _fold_int(node.slice.lower) if node.slice.lower is not None else None
-            hi = _fold_int(node.slice.upper) if node.slice.upper is not None else None
-            st = _fold_int(node.slice.step) if node.slice.step is not None else None
-            if (
-                (node.slice.lower is not None and lo is None)
-                or (node.slice.upper is not None and hi is None)
-                or (node.slice.step is not None and st is None)
-                or st == 0
-            ):
-                return None
-            return base[slice(lo, hi, st)]
-        idx = _fold_int(node.slice)
-        return base[idx] if idx is not None and -len(base) <= idx < len(base) else None
-    if isinstance(node, ast.Call):
-        if isinstance(node.func, ast.Name) and node.func.id == "chr" and len(node.args) == 1:
-            code = _fold_int(node.args[0])
-            return chr(code) if code is not None and 0 <= code <= 0x10FFFF else None
-        if (
-            isinstance(node.func, ast.Attribute)
-            and node.func.attr == "join"
-            and len(node.args) == 1
-            and isinstance(node.args[0], (ast.List, ast.Tuple))
-        ):
-            sep = const_str(node.func.value, str_vars, depth + 1)
-            if sep is not None:
-                elts = [const_str(el, str_vars, depth + 1) for el in node.args[0].elts]
-                if all(e is not None for e in elts):
-                    joined = sep.join(e for e in elts if e is not None)
-                    return joined if len(joined) <= _MAX_DECODE_LEN else None
-        if len(node.args) == 1:
-            fn_name = (
-                node.func.id
-                if isinstance(node.func, ast.Name)
-                else (node.func.attr if isinstance(node.func, ast.Attribute) else "")
-            )
-            if fn_name in ("Path", "PurePosixPath", "fspath"):
-                return const_str(node.args[0], str_vars, depth + 1)
-    return None
-
-
-def _const_bytes_or_str(node: ast.AST, str_vars: dict[str, str]) -> str | bytes | None:
-    if isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes)):
-        return node.value
-    return const_str(node, str_vars)
 
 
 def _resolve_target(raw: str, mod_aliases: dict[str, str], fn_aliases: dict[str, str]) -> str:
@@ -184,6 +90,28 @@ def _resolve_target(raw: str, mod_aliases: dict[str, str], fn_aliases: dict[str,
     return _norm_builtins(cur)
 
 
+def _resolve_dict_lookup(
+    receiver: str,
+    key: str,
+    mod_aliases: dict[str, str],
+    fn_aliases: dict[str, str],
+) -> str:
+    if not receiver or not key:
+        return ""
+    if receiver == "sys.modules":
+        return key
+    if receiver in ("builtins", "builtins.__dict__"):
+        return f"builtins.{key}"
+    if receiver == "__scope__":
+        if key == "__builtins__":
+            return "builtins"
+        return _resolve_target(key, mod_aliases, fn_aliases)
+    if receiver.endswith(".__dict__"):
+        owner = receiver[: -len(".__dict__")]
+        return _resolve_target(f"{owner}.{key}", mod_aliases, fn_aliases)
+    return ""
+
+
 def resolve_fq_name(
     func: ast.AST,
     mod_aliases: dict[str, str],
@@ -191,7 +119,7 @@ def resolve_fq_name(
     str_vars: dict[str, str] | None = None,
     depth: int = 0,
 ) -> str:
-    """Resolve Name, Attribute, Subscript (`sys.modules`/`__builtins__`), `__import__`, `getattr`."""
+    """Resolve Name, Attribute, Subscript (`sys.modules`/`vars`/`globals`), `__import__`, and `getattr`."""
     if depth > _MAX_FOLD_DEPTH:
         return ""
     sv = str_vars or {}
@@ -203,13 +131,25 @@ def resolve_fq_name(
     if isinstance(func, ast.Subscript):
         base = resolve_fq_name(func.value, mod_aliases, fn_aliases, sv, depth + 1)
         key = const_str(func.slice, sv)
-        if base == "sys.modules" and key:
-            return key
-        if base in ("builtins", "builtins.__dict__") and key:
-            return f"builtins.{key}"
-        return ""
+        return _resolve_dict_lookup(base, key or "", mod_aliases, fn_aliases)
     if isinstance(func, ast.Call):
+        if (
+            isinstance(func.func, ast.Attribute)
+            and func.func.attr in ("get", "pop", "setdefault")
+            and func.args
+        ):
+            receiver = resolve_fq_name(func.func.value, mod_aliases, fn_aliases, sv, depth + 1)
+            key = const_str(func.args[0], sv)
+            if hit := _resolve_dict_lookup(receiver, key or "", mod_aliases, fn_aliases):
+                return hit
         callee = resolve_fq_name(func.func, mod_aliases, fn_aliases, sv, depth + 1)
+        if callee in ("globals", "builtins.globals", "locals", "builtins.locals"):
+            return "__scope__"
+        if callee in ("vars", "builtins.vars"):
+            if not func.args:
+                return "__scope__"
+            target = resolve_fq_name(func.args[0], mod_aliases, fn_aliases, sv, depth + 1)
+            return f"{target}.__dict__" if target else ""
         if callee in ("__import__", "builtins.__import__", "importlib.import_module"):
             arg_node = call_arg(func, 0, ("name",))
             mod = const_str(arg_node, sv) if arg_node is not None else None
@@ -232,7 +172,7 @@ def decode_encoded_payload(
     str_vars: dict[str, str],
     depth: int = 0,
 ) -> str | None:
-    """Decode bounded literal base64/urlsafe/hex/rot13/compile payloads inside Python AST calls."""
+    """Decode bounded literal base64/urlsafe/b32/hex/rot13/bytes/compile payloads inside Python AST calls."""
     if depth > _MAX_FOLD_DEPTH:
         return None
     lit = const_str(node, str_vars)
@@ -251,6 +191,13 @@ def decode_encoded_payload(
         if src_node is None:
             return None
         return decode_encoded_payload(src_node, mod_aliases, fn_aliases, str_vars, depth + 1)
+    if fq in ("bytes", "builtins.bytes", "bytearray", "builtins.bytearray") and node.args:
+        raw_b = _fold_bytes_list(node.args[0])
+        if raw_b is not None:
+            return raw_b.decode("utf-8", errors="ignore")
+        s_arg = const_str(node.args[0], str_vars)
+        if s_arg is not None and len(s_arg) <= _MAX_DECODE_LEN:
+            return s_arg
     if not node.args:
         return None
     arg0 = _const_bytes_or_str(node.args[0], str_vars)
@@ -261,12 +208,18 @@ def decode_encoded_payload(
             return base64.b64decode(arg0).decode("utf-8", errors="ignore")
         if fq == "base64.urlsafe_b64decode":
             return base64.urlsafe_b64decode(arg0).decode("utf-8", errors="ignore")
-        if fq == "bytes.fromhex" and isinstance(arg0, str):
+        if fq == "base64.b32decode":
+            return base64.b32decode(arg0).decode("utf-8", errors="ignore")
+        if fq == "base64.b16decode":
+            return base64.b16decode(arg0).decode("utf-8", errors="ignore")
+        if fq in ("bytes.fromhex", "bytearray.fromhex") and isinstance(arg0, str):
             return bytes.fromhex(arg0).decode("utf-8", errors="ignore")
+        if fq == "binascii.unhexlify":
+            return binascii.unhexlify(arg0).decode("utf-8", errors="ignore")
         if fq == "codecs.decode" and isinstance(arg0, str):
             enc_node = call_arg(node, 1, ("encoding",))
             enc = const_str(enc_node, str_vars) if enc_node is not None else None
-            if enc and enc.lower().replace("-", "_") == "rot_13" or (enc and enc.lower() == "rot13"):
+            if enc and enc.lower().replace("-", "_") in ("rot_13", "rot13"):
                 return codecs.decode(arg0, "rot_13")
     except (ValueError, binascii.Error):
         return None

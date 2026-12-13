@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import socket
 from urllib.parse import urlparse
 
 from agent_shell_guard.models import Finding, Severity
@@ -51,6 +52,8 @@ _ENV_STRICT_SSL_VARS = frozenset(
 )
 _ENV_GO_DISABLE_SUM_VARS = frozenset({"GOSUMDB", "GONOSUMDB", "GOINSECURE"})
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?$")
+_PY_M_FLAG_RE = re.compile(r"^-[uIsSEOBvqP]*m(pip3?|uv|pipx)?$")
+_OBF_IP_CHARS_RE = re.compile(r"^[0-9a-fA-FxX.]+$")
 VCS_URL_RE = re.compile(r"^(?:(?:git|hg|svn|bzr)\+)?(https?|ssh|ftp|git)://", re.IGNORECASE)
 VCS_PREFIX_RE = re.compile(r"^(?:git|hg|svn|bzr)\+(?:https?|ssh|git)://", re.IGNORECASE)
 GIT_SHORTHAND_RE = re.compile(r"^(?:github|gitlab|bitbucket):[^\s]+/[^\s]+", re.IGNORECASE)
@@ -79,7 +82,14 @@ def is_raw_ip(host: str) -> bool:
         ipaddress.ip_address(host)
         return True
     except ValueError:
-        return False
+        pass
+    if _OBF_IP_CHARS_RE.match(host):
+        try:
+            socket.inet_aton(host)
+            return True
+        except OSError:
+            return False
+    return False
 
 
 def is_cleartext_remote(url: str) -> bool:
@@ -102,8 +112,13 @@ def normalize_pkg_invocation(seg: ParsedSegment) -> tuple[str, tuple[str, ...]]:
         idx = 0
         while idx < len(args):
             tok = args[idx]
-            if tok == "-m" and idx + 1 < len(args) and args[idx + 1] in ("pip", "pip3", "uv", "pipx"):
-                return args[idx + 1], args[idx + 2 :]
+            if m_mod := _PY_M_FLAG_RE.match(tok):
+                attached = m_mod.group(1)
+                if attached:
+                    return attached, args[idx + 1 :]
+                if idx + 1 < len(args) and args[idx + 1] in ("pip", "pip3", "uv", "pipx"):
+                    return args[idx + 1], args[idx + 2 :]
+                break
             if tok in _PY_SKIP_FLAGS:
                 idx += 1
                 continue
@@ -144,8 +159,11 @@ def check_env_assignment(var: str, val_clean: str, prog: str, raw: str) -> Findi
                     raw,
                     "Remove non-local insecure-host env overrides.",
                 )
-    elif (var_up in _ENV_STRICT_SSL_VARS and val_clean.lower() in ("false", "0", "no")) or (
-        var_up == "NODE_TLS_REJECT_UNAUTHORIZED" and val_clean == "0"
+    elif (
+        (var_up in _ENV_STRICT_SSL_VARS and val_clean.lower() in ("false", "0", "no"))
+        or (var_up == "NODE_TLS_REJECT_UNAUTHORIZED" and val_clean == "0")
+        or (var_up == "PYTHONHTTPSVERIFY" and val_clean.lower() in ("0", "false", "no"))
+        or (var_up == "GIT_SSL_NO_VERIFY" and val_clean.lower() in ("1", "true", "yes", "on"))
     ):
         return Finding(
             "ASG-PKG-001",

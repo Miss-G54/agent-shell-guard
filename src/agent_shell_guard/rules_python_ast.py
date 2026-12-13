@@ -8,6 +8,7 @@ from collections.abc import Callable
 
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
 from agent_shell_guard.python_ast_helpers import (
+    _fold_int,
     call_arg,
     collect_bindings,
     const_str,
@@ -38,6 +39,10 @@ INLINE_DESTRUCTIVE_RE = re.compile(
 )
 
 _MAX_AST_DEPTH = 2
+_RAW_DEV_WRITE_RE = re.compile(
+    r"^/dev/(?:sd[a-z]\d*|hd[a-z]\d*|vd[a-z]\d*|xvd[a-z]\d*|"
+    r"nvme\d+n\d+(?:p\d+)?|loop\d+|dm-\d+|mapper/\S+|mem|kmem)$"
+)
 _SHELL_EXEC_FUNCS = frozenset({
     "os.system",
     "os.popen",
@@ -119,6 +124,7 @@ def _const_cmd_string(
 
 def _receiver_path(
     node: ast.AST,
+    mod_aliases: dict[str, str],
     str_vars: dict[str, str],
     fn_aliases: dict[str, str],
     path_vars: dict[str, str],
@@ -126,16 +132,26 @@ def _receiver_path(
     if isinstance(node, ast.Name):
         return path_vars.get(node.id)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-        left = _receiver_path(node.left, str_vars, fn_aliases, path_vars)
+        left = _receiver_path(node.left, mod_aliases, str_vars, fn_aliases, path_vars)
         right = const_str(node.right, str_vars)
         if left is not None and right is not None:
             return posixpath.join(left, right)
     if isinstance(node, ast.Call):
-        callee = resolve_fq_name(node.func, {}, fn_aliases, str_vars)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("expanduser", "resolve"):
+            return _receiver_path(node.func.value, mod_aliases, str_vars, fn_aliases, path_vars)
+        if isinstance(node.func, ast.Attribute) and node.func.attr == "joinpath":
+            base = _receiver_path(node.func.value, mod_aliases, str_vars, fn_aliases, path_vars)
+            if base is not None:
+                parts = [const_str(a, str_vars) for a in node.args]
+                if all(p is not None for p in parts):
+                    return posixpath.join(base, *(p for p in parts if p is not None))
+        callee = resolve_fq_name(node.func, mod_aliases, fn_aliases, str_vars)
         if callee.endswith("Path.home") or callee == "Path.home":
             return "~"
         if node.args and (callee.endswith("Path") or callee == "Path"):
-            return const_str(node.args[0], str_vars)
+            parts = [const_str(a, str_vars) for a in node.args]
+            if all(p is not None for p in parts):
+                return posixpath.join(*(p for p in parts if p is not None))
     return None
 
 
@@ -148,7 +164,7 @@ def _path_expr(
 ) -> str:
     if node is None:
         return ""
-    rec = _receiver_path(node, str_vars, fn_aliases, path_vars)
+    rec = _receiver_path(node, mod_aliases, str_vars, fn_aliases, path_vars)
     if rec is not None:
         return rec
     if isinstance(node, ast.Call) and node.args:
@@ -219,7 +235,7 @@ def _guard_candidates(
     elif isinstance(node.func, ast.Attribute) and node.func.attr in (
         "write_text", "write_bytes", "unlink", "rmdir", "open", "rename", "replace",
     ):
-        rec = _receiver_path(node.func.value, str_vars, fn_aliases, path_vars)
+        rec = _receiver_path(node.func.value, mod_aliases, str_vars, fn_aliases, path_vars)
         if node.func.attr in ("rename", "replace"):
             if rec:
                 cands.append(rec)
@@ -241,7 +257,7 @@ def inspect_python_source(
     """Inspect inline Python (`-c`) or `.py` script source for destructive calls and guard tampering."""
     try:
         tree = ast.parse(code)
-    except SyntaxError:
+    except (SyntaxError, ValueError):
         if INLINE_DESTRUCTIVE_RE.search(code):
             return [Finding(
                 "ASG-EXEC-001", Severity.CRITICAL, "execution",
@@ -251,12 +267,22 @@ def inspect_python_source(
         return []
 
     mod_aliases, fn_aliases, str_vars = collect_bindings(tree)
-    path_vars: dict[str, str] = {}
+    path_assigns: list[tuple[str, ast.AST]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            p = _receiver_path(node.value, str_vars, fn_aliases, path_vars)
-            if p:
-                path_vars[node.targets[0].id] = p
+            path_assigns.append((node.targets[0].id, node.value))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            path_assigns.append((node.target.id, node.value))
+    path_vars: dict[str, str] = {}
+    for _ in range(3):
+        changed = False
+        for target_id, val_node in path_assigns:
+            p = _receiver_path(val_node, mod_aliases, str_vars, fn_aliases, path_vars)
+            if p and path_vars.get(target_id) != p:
+                path_vars[target_id] = p
+                changed = True
+        if not changed:
+            break
 
     findings: list[Finding] = []
     for node in ast.walk(tree):
@@ -283,6 +309,29 @@ def inspect_python_source(
                     "Avoid destructive one-liners; scope operations to a dedicated subdirectory.",
                 ))
 
+        if fq in ("os.chmod", "posix.chmod") or (
+            isinstance(node.func, ast.Attribute) and node.func.attr == "chmod"
+        ):
+            is_method = isinstance(node.func, ast.Attribute) and fq not in ("os.chmod", "posix.chmod")
+            tgt_p = (
+                _receiver_path(node.func.value, mod_aliases, str_vars, fn_aliases, path_vars) or ""
+                if is_method
+                else _path_expr(call_arg(node, 0, ("path",)), mod_aliases, fn_aliases, str_vars, path_vars)
+            )
+            mode_node = call_arg(node, 0 if is_method else 1, ("mode",))
+            mode_val = _fold_int(mode_node) if mode_node is not None else None
+            if (
+                tgt_p
+                and normalize_fs_target(tgt_p) in ROOT_PERM_TARGETS
+                and mode_val is not None
+                and ((mode_val & 0o777) in (0o777, 0o666, 0o000) or bool(mode_val & 0o002))
+            ):
+                findings.append(Finding(
+                    "ASG-EXEC-001", Severity.CRITICAL, "execution",
+                    f"Python code alters root permissions `{tgt_p!r}` to `{oct(mode_val)}`.",
+                    raw_segment, "Never chmod system roots to world-writable or zero permissions.",
+                ))
+
         cmd_str = _extract_exec_cmd(fq, node, mod_aliases, fn_aliases, str_vars)
         if cmd_str and SHELL_DANGER_SNIPPET_RE.search(cmd_str):
             findings.append(Finding(
@@ -292,6 +341,13 @@ def inspect_python_source(
             ))
 
         for guard_cand in _guard_candidates(fq, node, mod_aliases, fn_aliases, str_vars, path_vars):
+            if _RAW_DEV_WRITE_RE.match(normalize_fs_target(guard_cand)):
+                findings.append(Finding(
+                    "ASG-EXEC-001", Severity.CRITICAL, "execution",
+                    f"Python payload writes directly to raw host device `{guard_cand}`.",
+                    raw_segment, "Never open or write raw block/memory devices directly.",
+                ))
+                break
             if is_protected_path(guard_cand, policy):
                 findings.append(Finding(
                     "ASG-GUARD-001", Severity.CRITICAL, "guard",

@@ -12,17 +12,20 @@ _SENSITIVE_CRED_DOTDIRS = frozenset({".ssh", ".aws", ".kube", ".gnupg", ".docker
 _SENSITIVE_HOST_MOUNTS = frozenset(
     {
         "/", "/etc", "/etc/shadow", "/etc/passwd", "/etc/group", "/etc/sudoers", "/etc/sudoers.d",
-        "/etc/ssh", "/etc/pam.d", "/etc/crontab", "/etc/cron.d", "/root", "/proc", "/proc/sys",
+        "/etc/ssh", "/etc/pam.d", "/etc/crontab", "/etc/cron.d", "/etc/cron.daily", "/etc/cron.hourly",
+        "/etc/cron.weekly", "/etc/cron.monthly", "/etc/systemd", "/root", "/proc", "/proc/sys",
         "/sys", "/sys/fs/cgroup", "/sys/kernel", "/dev", "/dev/mem", "/dev/kmem", "/boot",
         "/run", "/var/run", "/var/spool/cron", "/var/lib/kubelet", "/var/lib/docker",
         "/var/lib/containerd", "/run/containerd",
     }
 )
 _SENSITIVE_MOUNT_PREFIXES = (
-    "/root/", "/etc/sudoers.d/", "/etc/ssh/", "/etc/cron.d/", "/var/spool/cron/",
-    "/proc/sys/", "/sys/fs/cgroup/", "/sys/kernel/", "/var/lib/kubelet/",
+    "/root/", "/etc/sudoers.d/", "/etc/ssh/", "/etc/cron.d/", "/etc/cron.daily/",
+    "/etc/cron.hourly/", "/etc/cron.weekly/", "/etc/cron.monthly/", "/etc/systemd/",
+    "/var/spool/cron/", "/proc/sys/", "/sys/fs/cgroup/", "/sys/kernel/", "/var/lib/kubelet/",
     "/var/lib/docker/", "/var/lib/containerd/", "/run/containerd/",
 )
+_PROC_ESCAPE_RE = re.compile(r"^/proc/(?:\d+|self|thread-self)/(?:root|mem|ns|environ)(?:/|$)")
 _DANGEROUS_CAPS = frozenset(
     {
         "ALL", "SYS_ADMIN", "SYS_PTRACE", "SYS_MODULE", "DAC_READ_SEARCH", "DAC_OVERRIDE",
@@ -46,9 +49,12 @@ _DOCKER_RUN_BOOL_OPTS = frozenset(
         "--rm", "--init", "--read-only", "--sig-proxy", "--publish-all", "--oom-kill-disable",
         "--interactive", "--tty", "--detach", "--privileged", "--quiet",
         "--disable-content-trust", "--no-healthcheck", "--raw-logs",
+        "--no-deps", "--service-ports", "--use-aliases", "--build",
+        "--quiet-pull", "--remove-orphans", "--no-tty", "--no-TTY", "-T",
     }
 )
 _DOCKER_RUN_SHORT_VAL_OPTS = frozenset({"-e", "-p", "-w", "-u", "-h", "-m", "-l", "-v", "-a"})
+_DOCKER_RUN_SHORT_VAL_CHARS = frozenset("epwuhmlva")
 _DOCKER_EXEC_BOOL_OPTS = frozenset({"--interactive", "--tty", "--detach", "--privileged"})
 _DOCKER_EXEC_SHORT_VAL_OPTS = frozenset({"-u", "-w", "-e"})
 _DOCKER_EXEC_SHORT_VAL = frozenset({"u", "w", "e"})
@@ -80,6 +86,8 @@ def is_sensitive_bind_source(src: str) -> str:
         if (
             norm in _SENSITIVE_HOST_MOUNTS
             or norm.startswith(_SENSITIVE_MOUNT_PREFIXES)
+            or _PROC_ESCAPE_RE.match(norm)
+            or _RAW_DEVICE_RE.match(norm)
             or any(seg in _SENSITIVE_CRED_DOTDIRS for seg in norm.split("/"))
         ):
             return f"sensitive host path (`{norm}`)"
@@ -182,6 +190,23 @@ def check_run_escape_flags(rest: tuple[str, ...], raw: str) -> Finding | None:
             val = tok[3:] if tok.startswith("-v=") else tok[2:]
             if hit := check_mount_or_volume(val, raw, is_mount=False):
                 return hit
+        if tok.startswith("-") and not tok.startswith("--") and len(tok) > 2 and not tok.startswith("-v"):
+            consumed_next = False
+            for idx_ch, ch in enumerate(tok[1:]):
+                if ch in _DOCKER_RUN_SHORT_VAL_CHARS:
+                    rem = tok[2 + idx_ch :]
+                    if ch == "v":
+                        spec = rem[1:] if rem.startswith("=") else (rem or (nxt or ""))
+                        if spec and (hit := check_mount_or_volume(spec, raw, is_mount=False)):
+                            return hit
+                        if not rem and nxt is not None:
+                            consumed_next = True
+                    elif not rem and nxt is not None:
+                        consumed_next = True
+                    break
+            if consumed_next:
+                i += 2
+                continue
         if tok == "--device" and nxt is not None and (hit := _check_device_flag(nxt, raw)):
             return hit
         if tok.startswith("--device=") and (hit := _check_device_flag(tok.split("=", 1)[1], raw)):

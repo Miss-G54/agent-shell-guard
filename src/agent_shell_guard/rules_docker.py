@@ -89,6 +89,9 @@ def _check_compose_sub(csub: str, crest: tuple[str, ...], raw: str, label: str) 
                 f"Run `{label} {csub}` without `-v`/`--volumes` to preserve persistent data.",
             )
         )
+    elif csub == "run":
+        if esc := check_run_escape_flags(crest, raw):
+            out.append(esc)
     elif csub == "exec":
         is_tty, priv_hit = check_exec_flags(crest, raw)
         if priv_hit:

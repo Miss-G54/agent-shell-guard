@@ -57,10 +57,9 @@ def check_package_supply_chain(segments: list[ParsedSegment]) -> list[Finding]:
             continue
 
         prog, args = normalize_pkg_invocation(seg)
+        findings.extend(check_env_overrides(seg, prog))
         if prog not in PKG_MANAGERS or not args:
             continue
-
-        findings.extend(check_env_overrides(seg, prog))
 
         eco_hits = check_ecosystem_specific(prog, args, seg.raw)
         if eco_hits:
