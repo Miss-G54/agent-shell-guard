@@ -2,10 +2,21 @@
 from __future__ import annotations
 
 import os
-import posixpath
 import re
 from urllib.parse import urlparse
 
+from agent_shell_guard.net_download_helpers import (
+    ANY_URL_RE,
+    HTTP_URL_RE,
+    LOCAL_HOSTS,
+    extract_downloaded_targets,
+    extract_rename_or_copy,
+    extract_stdout_redirects,
+    extract_tee_targets,
+    has_remote_fetch,
+    is_localhost_url,
+    norm_exec_candidate,
+)
 from agent_shell_guard.tokenizer import ParsedSegment
 
 NET_CLIENTS = frozenset(
@@ -23,7 +34,9 @@ NET_SINKS = frozenset(
     }
 )
 PIPE_ONLY_SINKS = frozenset({"ssh", "sendmail", "mail", "mailx", "rclone", "gsutil", "aws"})
-DNS_SINKS = frozenset({"dig", "nslookup", "host"})
+DNS_SINKS = frozenset(
+    {"dig", "nslookup", "host", "ping", "ping6", "traceroute", "whois", "drill", "kdig", "dog", "doggo"}
+)
 SHELL_INTERPRETERS = frozenset(
     {
         "sh", "bash", "zsh", "dash", "ash", "csh", "tcsh", "mksh", "rbash", "fish", "ksh",
@@ -53,12 +66,6 @@ VAULT_READERS = SECRET_READERS | frozenset(
 _PS_LIST_BINS = frozenset({"get-childitem", "gci", "dir", "ls"})
 _PS_ENV_DRIVE_RE = re.compile(r"(?:^|[\s'\"])env:(?:$|[\s'\"\\/|])", re.IGNORECASE)
 _ENV_EMITTERS = frozenset({"echo", "printf", "printenv", "write-output", "write-host"})
-_DOWNLOADERS = frozenset(
-    {
-        "curl", "wget", "iwr", "invoke-webrequest", "irm", "invoke-restmethod",
-        "aria2c", "fetch", "http", "https", "xh", "curlie",
-    }
-)
 _CLIENT_VAL_FLAGS = frozenset(
     {
         "-H", "--header", "-d", "--data", "--data-raw", "--data-binary", "--data-urlencode",
@@ -123,14 +130,6 @@ SECRET_ENV_VAR_RE = re.compile(
     r")(?:\}|$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
-LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "0.0.0.0"})
-ANY_URL_RE = re.compile(
-    r"(?:https?|ftps?|sftp|tftp|dict|gopher|ldaps?|wss?|smb)://[^\s'\"]+", re.IGNORECASE
-)
-HTTP_URL_RE = re.compile(r"https?://[^\s'\"]+", re.IGNORECASE)
-_STDOUT_REDIR_RE = re.compile(
-    r"(?:^|[\s;|&])(?:1|&)?>>?\s*([^\s;&|<>'\"`]+|'[^']+'|\"[^\"]+\")"
-)
 _HOSTLIKE_RE = re.compile(
     r"^(?:[A-Za-z0-9-]+\.[A-Za-z]{2,}|(?:\d{1,3}\.){3}\d{1,3}|\[::1\])(?::\d+)?(?:/.*)?$"
 )
@@ -165,16 +164,40 @@ def segment_invokes_shell(seg: ParsedSegment) -> bool:
     return False
 
 
-def is_localhost_url(url: str) -> bool:
-    try:
-        parsed = urlparse(url)
-    except ValueError:
+_PROXY_OVERRIDE_FLAGS = frozenset(
+    {"-x", "--proxy", "--preproxy", "--socks4", "--socks4a", "--socks5", "--socks5-hostname"}
+)
+_OPAQUE_TARGET_FLAGS = frozenset({"-K", "--config", "--unix-socket", "--abstract-unix-socket"})
+
+
+def _is_localhost_host(host: str) -> bool:
+    return host.strip().strip("[]").lower().rstrip(".") in LOCAL_HOSTS
+
+
+def _override_value_is_local(flag: str, val: str) -> bool:
+    v = val.strip().strip("'\"")
+    if not v:
         return False
-    if parsed.scheme.lower() not in ("http", "https"):
-        return False
-    if parsed.username is not None or parsed.password is not None:
-        return False
-    return (parsed.hostname or "").lower() in LOCAL_HOSTS
+    if flag == "--resolve":
+        parts = v.split(":", 2)
+        if len(parts) < 3:
+            return False
+        addrs = [a.strip() for a in parts[2].split(",") if a.strip()]
+        return bool(addrs) and all(_is_localhost_host(a) for a in addrs)
+    if flag == "--connect-to":
+        parts = v.split(":")
+        if len(parts) < 3:
+            return False
+        target_host = ":".join(parts[2:-1]) if len(parts) >= 4 else parts[2]
+        return _is_localhost_host(target_host)
+    if flag in _PROXY_OVERRIDE_FLAGS:
+        probe = v if "://" in v else f"http://{v}"
+        try:
+            parsed = urlparse(probe)
+        except ValueError:
+            return False
+        return _is_localhost_host(parsed.hostname or "")
+    return False
 
 
 def targets_only_localhost(seg: ParsedSegment) -> bool:
@@ -185,6 +208,30 @@ def targets_only_localhost(seg: ParsedSegment) -> bool:
     i = 0
     while i < len(args):
         tok = args[i]
+        if tok in _OPAQUE_TARGET_FLAGS or any(tok.startswith(f"{fl}=") for fl in _OPAQUE_TARGET_FLAGS):
+            return False
+        if tok.startswith("-K") and len(tok) > 2:
+            return False
+        if tok in ("--resolve", "--connect-to", *_PROXY_OVERRIDE_FLAGS):
+            val = args[i + 1] if i + 1 < len(args) else ""
+            if not _override_value_is_local(tok, val):
+                return False
+            i += 2
+            continue
+        matched_eq = next(
+            (fl for fl in ("--resolve", "--connect-to", *_PROXY_OVERRIDE_FLAGS) if tok.startswith(f"{fl}=")),
+            None,
+        )
+        if matched_eq is not None:
+            if not _override_value_is_local(matched_eq, tok.split("=", 1)[1]):
+                return False
+            i += 1
+            continue
+        if tok.startswith("-x") and len(tok) > 2:
+            if not _override_value_is_local("-x", tok[2:]):
+                return False
+            i += 1
+            continue
         if tok in _CLIENT_VAL_FLAGS:
             i += 2
             continue
@@ -211,7 +258,12 @@ def is_vault_read(seg: ParsedSegment) -> bool:
 
 def reads_sensitive_target(seg: ParsedSegment) -> bool:
     exe_l = seg.executable.lower()
-    return bool((exe_l in SECRET_READERS and SECRET_PATH_RE.search(seg.raw)) or is_vault_read(seg))
+    if SECRET_PATH_RE.search(seg.raw):
+        if exe_l in VAULT_READERS or seg.raw.lstrip().startswith("<"):
+            return True
+        if exe_l in ("read", "mapfile", "readarray") and "<" in seg.raw:
+            return True
+    return is_vault_read(seg)
 
 
 def is_decoder_stage(seg: ParsedSegment) -> str:
@@ -291,121 +343,36 @@ def is_pipe_network_sink(seg: ParsedSegment) -> bool:
     return exe_l in NET_SINKS or exe_l in PIPE_ONLY_SINKS or is_gh_publish(seg)
 
 
-def has_remote_fetch(seg: ParsedSegment) -> bool:
-    if seg.executable.lower() not in _DOWNLOADERS:
-        return False
-    return any(not is_localhost_url(u) for u in HTTP_URL_RE.findall(seg.raw))
-
-
-def extract_stdout_redirects(raw: str) -> list[str]:
-    targets: list[str] = []
-    for m in _STDOUT_REDIR_RE.finditer(raw):
-        cand = m.group(1).strip().strip("'\"")
-        if cand and not cand.startswith("&") and cand not in ("-", "/dev/null"):
-            targets.append(cand)
-    return targets
-
-
-def extract_tee_targets(seg: ParsedSegment) -> list[str]:
-    if seg.executable.lower() != "tee":
-        return []
-    return [a for a in seg.args if not a.startswith("-") and a not in ("-", "/dev/null")]
-
-
-def extract_rename_or_copy(seg: ParsedSegment) -> tuple[list[str], str]:
-    if seg.executable.lower() not in ("mv", "cp", "install"):
-        return [], ""
-    pos = [a for a in seg.args if not a.startswith("-")]
-    if len(pos) < 2:
-        return [], ""
-    return pos[:-1], pos[-1]
-
-
-def extract_downloaded_targets(seg: ParsedSegment) -> list[str]:
-    """Return local file paths downloaded from non-localhost URLs in a fetch segment."""
-    exe_l = seg.executable.lower()
-    if exe_l not in _DOWNLOADERS:
-        return []
-    urls = [u for u in HTTP_URL_RE.findall(seg.raw) if not is_localhost_url(u)]
-    if not urls:
-        return []
-    ps_clients = ("iwr", "invoke-webrequest", "irm", "invoke-restmethod")
-    is_ps = exe_l in ps_clients
-    out_flags = (
-        ("-O", "--output-document")
-        if exe_l == "wget"
-        else (("-outfile",) if is_ps else ("-o", "--output"))
-    )
-    short_out_ch = (
-        "O"
-        if exe_l == "wget"
-        else ("o" if exe_l in ("curl", "aria2c", "fetch", "http", "https", "xh", "curlie") else "")
-    )
-    dir_flags_map = {
-        "curl": ("--output-dir",),
-        "wget": ("-P", "--directory-prefix"),
-        "aria2c": ("-d", "--dir"),
-    }
-    dir_flags = dir_flags_map.get(exe_l, ())
-    paths: list[str] = []
-    out_dir = ""
-    remote_name = False
-    args = seg.args
-    i = 0
-    while i < len(args):
-        tok, tok_l = args[i], args[i].lower()
-        if dir_flags and tok in dir_flags and i + 1 < len(args):
-            out_dir = args[i + 1]
-            i += 2
-            continue
-        if dir_flags and any(tok.startswith(f"{fl}=") for fl in dir_flags):
-            out_dir = tok.split("=", 1)[1]
-            i += 1
-            continue
-        matched_out = (tok_l in out_flags) if is_ps else (tok in out_flags)
-        if matched_out and i + 1 < len(args):
-            paths.append(args[i + 1])
-            i += 2
-            continue
-        matched_eq = (
-            any(tok_l.startswith(f"{fl}=") for fl in out_flags)
-            if is_ps
-            else any(tok.startswith(f"{fl}=") for fl in out_flags)
-        )
-        if matched_eq:
-            paths.append(tok.split("=", 1)[1])
-            i += 1
-            continue
-        if (
-            short_out_ch
-            and tok.startswith("-")
-            and not tok.startswith("--")
-            and short_out_ch in tok[1:]
-        ):
-            after = tok[1 + tok[1:].index(short_out_ch) + 1 :]
-            if after:
-                paths.append(after)
-            elif i + 1 < len(args):
-                paths.append(args[i + 1])
-                i += 2
-                continue
-        if exe_l == "curl" and (
-            tok == "--remote-name"
-            or (tok.startswith("-") and not tok.startswith("--") and "O" in tok[1:])
-        ):
-            remote_name = True
-        i += 1
-    paths.extend(extract_stdout_redirects(seg.raw))
-    if not paths and (remote_name or exe_l in ("wget", "aria2c")):
-        for u in urls:
-            if bname := posixpath.basename(urlparse(u).path):
-                paths.append(posixpath.join(out_dir, bname) if out_dir else bname)
-    elif out_dir:
-        paths = [p if "/" in p else posixpath.join(out_dir, p) for p in paths]
-    return [p for p in paths if p and p not in ("-", "/dev/null")]
-
-
-def norm_exec_candidate(raw: str) -> tuple[str, str]:
-    cleaned = raw.strip().strip("'\"").replace("\\", "/")
-    norm = posixpath.normpath(cleaned) if cleaned else ""
-    return norm, os.path.basename(norm)
+__all__ = [
+    "ANY_URL_RE",
+    "DNS_SINKS",
+    "EXEC_WRAPPERS",
+    "HTTP_URL_RE",
+    "INTERACTIVE_BINS",
+    "LOCAL_HOSTS",
+    "NET_CLIENTS",
+    "NET_SINKS",
+    "PIPE_ONLY_SINKS",
+    "PYTHON_BIN_RE",
+    "SECRET_ENV_VAR_RE",
+    "SECRET_PATH_RE",
+    "SUBSHELL_EXEC_BINS",
+    "emits_secret_env_var",
+    "extract_downloaded_targets",
+    "extract_rename_or_copy",
+    "extract_stdout_redirects",
+    "extract_tee_targets",
+    "has_remote_fetch",
+    "is_decoder_stage",
+    "is_env_source",
+    "is_gh_publish",
+    "is_localhost_url",
+    "is_pipe_network_sink",
+    "is_shell_interpreter",
+    "is_vault_read",
+    "norm_exec_candidate",
+    "reads_sensitive_target",
+    "segment_invokes_shell",
+    "split_pipe_chains",
+    "targets_only_localhost",
+]

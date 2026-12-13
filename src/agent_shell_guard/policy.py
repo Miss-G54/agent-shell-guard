@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_shell_guard.models import GuardPolicy, Severity
+from agent_shell_guard.toml_fallback import parse_toml_fallback as _parse_toml_fallback
 
 try:
     import tomllib as _tomllib  # type: ignore[import-not-found]
@@ -32,231 +33,6 @@ _SEVERITY_MAP = {
     "high": Severity.HIGH,
     "critical": Severity.CRITICAL,
 }
-_ESCAPE_MAP = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "\\": "\\", '"': '"'}
-
-
-def _strip_toml_comment(line: str) -> str:
-    in_s = False
-    in_d = False
-    i = 0
-    while i < len(line):
-        ch = line[i]
-        if ch == "\\" and in_d and i + 1 < len(line):
-            i += 2
-            continue
-        if ch == "'" and not in_d:
-            in_s = not in_s
-        elif ch == '"' and not in_s:
-            in_d = not in_d
-        elif ch == "#" and not in_s and not in_d:
-            return line[:i]
-        i += 1
-    return line
-
-
-def _unescape_toml_basic(raw: str) -> str:
-    out: list[str] = []
-    i = 0
-    while i < len(raw):
-        ch = raw[i]
-        if ch == "\\" and i + 1 < len(raw):
-            nxt = raw[i + 1]
-            if nxt in _ESCAPE_MAP:
-                out.append(_ESCAPE_MAP[nxt])
-                i += 2
-                continue
-            if nxt in ("u", "U"):
-                width = 4 if nxt == "u" else 8
-                hex_part = raw[i + 2 : i + 2 + width]
-                if len(hex_part) == width:
-                    out.append(chr(int(hex_part, 16)))
-                    i += 2 + width
-                    continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _split_top_level(text: str, sep: str = ",") -> list[str]:
-    parts: list[str] = []
-    buf: list[str] = []
-    in_s = False
-    in_d = False
-    depth = 0
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and in_d and i + 1 < len(text):
-            buf.append(text[i : i + 2])
-            i += 2
-            continue
-        if ch == "'" and not in_d:
-            in_s = not in_s
-        elif ch == '"' and not in_s:
-            in_d = not in_d
-        elif not in_s and not in_d:
-            if ch in "[{":
-                depth += 1
-            elif ch in "]}":
-                depth -= 1
-            elif ch == sep and depth == 0:
-                item = "".join(buf).strip()
-                if item:
-                    parts.append(item)
-                buf = []
-                i += 1
-                continue
-        buf.append(ch)
-        i += 1
-    tail = "".join(buf).strip()
-    if tail:
-        parts.append(tail)
-    return parts
-
-
-def _parse_dotted_key(raw: str) -> list[str]:
-    keys: list[str] = []
-    for part in _split_top_level(raw.strip(), "."):
-        if (part.startswith('"') and part.endswith('"')) or (part.startswith("'") and part.endswith("'")):
-            keys.append(_unescape_toml_basic(part[1:-1]) if part[0] == '"' else part[1:-1])
-        elif re.match(r"^[A-Za-z0-9_-]+$", part):
-            keys.append(part)
-        else:
-            raise ValueError(f"Invalid TOML key segment: {part!r}")
-    if not keys:
-        raise ValueError("Empty TOML key")
-    return keys
-
-
-def _bracket_balance(text: str) -> int:
-    in_s = False
-    in_d = False
-    bal = 0
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch == "\\" and in_d and i + 1 < len(text):
-            i += 2
-            continue
-        if ch == "'" and not in_d:
-            in_s = not in_s
-        elif ch == '"' and not in_s:
-            in_d = not in_d
-        elif not in_s and not in_d:
-            if ch in "[{":
-                bal += 1
-            elif ch in "]}":
-                bal -= 1
-        i += 1
-    return bal
-
-
-def _parse_toml_value(raw: str) -> Any:
-    val = raw.strip()
-    if not val:
-        raise ValueError("Empty TOML value")
-    if val.startswith('"""') and val.endswith('"""') and len(val) >= 6:
-        inner = val[3:-3]
-        return _unescape_toml_basic(inner[1:] if inner.startswith("\n") else inner)
-    if val.startswith("'''") and val.endswith("'''") and len(val) >= 6:
-        inner = val[3:-3]
-        return inner[1:] if inner.startswith("\n") else inner
-    if val.startswith('"') and val.endswith('"') and len(val) >= 2:
-        return _unescape_toml_basic(val[1:-1])
-    if val.startswith("'") and val.endswith("'") and len(val) >= 2:
-        return val[1:-1]
-    if val == "true":
-        return True
-    if val == "false":
-        return False
-    if val.startswith("[") and val.endswith("]"):
-        return [_parse_toml_value(item) for item in _split_top_level(val[1:-1], ",")]
-    if val.startswith("{") and val.endswith("}"):
-        obj: dict[str, Any] = {}
-        for item in _split_top_level(val[1:-1], ","):
-            eq_parts = _split_top_level(item, "=")
-            if len(eq_parts) != 2:
-                raise ValueError(f"Invalid TOML inline table entry: {item!r}")
-            _assign_nested(obj, _parse_dotted_key(eq_parts[0]), _parse_toml_value(eq_parts[1]))
-        return obj
-    num = val.replace("_", "")
-    if re.match(r"^[+-]?\d+$", num):
-        return int(num)
-    if re.match(r"^[+-]?\d+\.\d+$", num):
-        return float(num)
-    raise ValueError(f"Unsupported or invalid TOML value: {val!r}")
-
-
-def _assign_nested(target: dict[str, Any], keys: list[str], value: Any) -> None:
-    cur = target
-    for k in keys[:-1]:
-        nxt = cur.setdefault(k, {})
-        if not isinstance(nxt, dict):
-            raise ValueError(f"TOML key conflict at {k!r}")
-        cur = nxt
-    cur[keys[-1]] = value
-
-
-def _parse_toml_fallback(text: str) -> dict[str, Any]:
-    """Minimal zero-dependency TOML parser for Python 3.10 compatibility."""
-    root: dict[str, Any] = {}
-    current = root
-    lines = text.splitlines()
-    i = 0
-    while i < len(lines):
-        cleaned = _strip_toml_comment(lines[i]).strip()
-        i += 1
-        if not cleaned:
-            continue
-        if cleaned.startswith("[[") and cleaned.endswith("]]"):
-            keys = _parse_dotted_key(cleaned[2:-2])
-            cur = root
-            for k in keys[:-1]:
-                node = cur.setdefault(k, {})
-                cur = node[-1] if isinstance(node, list) else node
-            arr = cur.setdefault(keys[-1], [])
-            if not isinstance(arr, list):
-                raise ValueError(f"TOML array-table conflict at {keys[-1]!r}")
-            entry: dict[str, Any] = {}
-            arr.append(entry)
-            current = entry
-            continue
-        if cleaned.startswith("[") and cleaned.endswith("]"):
-            keys = _parse_dotted_key(cleaned[1:-1])
-            cur = root
-            for k in keys:
-                node = cur.setdefault(k, {})
-                cur = node[-1] if isinstance(node, list) else node
-            current = cur
-            continue
-        eq_idx = -1
-        in_s = in_d = False
-        for idx, ch in enumerate(cleaned):
-            if ch == "'" and not in_d:
-                in_s = not in_s
-            elif ch == '"' and not in_s:
-                in_d = not in_d
-            elif ch == "=" and not in_s and not in_d:
-                eq_idx = idx
-                break
-        if eq_idx < 1:
-            raise ValueError(f"Invalid TOML line: {cleaned!r}")
-        key_parts = _parse_dotted_key(cleaned[:eq_idx])
-        val_text = cleaned[eq_idx + 1 :].strip()
-        while (
-            (val_text.startswith('"""') and (len(val_text) < 6 or not val_text.endswith('"""')))
-            or (val_text.startswith("'''") and (len(val_text) < 6 or not val_text.endswith("'''")))
-            or _bracket_balance(val_text) > 0
-        ):
-            if i >= len(lines):
-                raise ValueError(f"Unterminated multiline TOML value for {'.'.join(key_parts)!r}")
-            nxt_line = lines[i]
-            i += 1
-            if not val_text.startswith(('"""', "'''")):
-                nxt_line = _strip_toml_comment(nxt_line)
-            val_text = f"{val_text}\n{nxt_line}"
-        _assign_nested(current, key_parts, _parse_toml_value(val_text))
-    return root
 
 
 def parse_toml(text: str) -> dict[str, Any]:
@@ -288,10 +64,44 @@ def discover_policy_path(start_dir: str | Path | None = None) -> Path | None:
     return None
 
 
+def _require_str_list(raw: dict[str, Any], key: str) -> list[str]:
+    val = raw.get(key)
+    if val is None:
+        return []
+    if not isinstance(val, list):
+        raise ValueError(f"Policy field {key!r} must be a list, got {type(val).__name__}")
+    return [str(item) for item in val]
+
+
+def _require_bool(raw: dict[str, Any], key: str, default: bool) -> bool:
+    if key not in raw or raw[key] is None:
+        return default
+    val = raw[key]
+    if not isinstance(val, bool):
+        raise ValueError(f"Policy field {key!r} must be a boolean, got {val!r}")
+    return val
+
+
+def _compile_nonempty_regex(pat: str, label: str) -> str:
+    if not pat or not pat.strip():
+        raise ValueError(f"{label} regex pattern must not be empty")
+    re.compile(pat)
+    return pat
+
+
+def _parse_severity(raw_sev: Any, rid: str) -> Severity:
+    if raw_sev is None:
+        return Severity.CRITICAL
+    sev = _SEVERITY_MAP.get(str(raw_sev).strip().lower())
+    if sev is None:
+        raise ValueError(f"Invalid severity for {rid!r}: {raw_sev!r}")
+    return sev
+
+
 def _build_policy_from_dict(raw: dict[str, Any]) -> GuardPolicy:
-    disabled = {str(r) for r in (raw.get("disabled_rules") or [])}
-    warn_only = {str(r) for r in (raw.get("warn_only_rules") or [])}
-    blocked = {str(r) for r in (raw.get("block_rules") or [])}
+    disabled = set(_require_str_list(raw, "disabled_rules"))
+    warn_only = set(_require_str_list(raw, "warn_only_rules"))
+    blocked = set(_require_str_list(raw, "block_rules"))
 
     rules_tbl = raw.get("rules") or {}
     if not isinstance(rules_tbl, dict):
@@ -314,27 +124,31 @@ def _build_policy_from_dict(raw: dict[str, Any]) -> GuardPolicy:
     extra: list[tuple[str, str, str]] = []
     extra_sevs: list[tuple[str, Severity]] = []
     extra_paths: list[tuple[str, str, str]] = []
-    protected_paths = [str(p) for p in (raw.get("protected_paths") or [])]
+    protected_paths = _require_str_list(raw, "protected_paths")
 
-    for idx, item in enumerate(raw.get("extra_deny_patterns") or []):
+    deny_raw = raw.get("extra_deny_patterns")
+    if deny_raw is not None and not isinstance(deny_raw, list):
+        raise ValueError("'extra_deny_patterns' must be a list")
+    for idx, item in enumerate(deny_raw or []):
         if not isinstance(item, dict) or "pattern" not in item:
             raise ValueError(f"extra_deny_patterns[{idx}] must be an object with 'pattern'")
         rid = str(item.get("rule_id") or f"ASG-CUSTOM-{idx + 1:03d}")
-        pat = str(item["pattern"])
-        re.compile(pat)
+        pat = _compile_nonempty_regex(str(item["pattern"]), f"extra_deny_patterns[{idx}]")
         msg = str(item.get("message") or f"Matched custom deny pattern {rid}")
         sev = _parse_severity(item.get("severity"), rid)
         extra.append((rid, pat, msg))
         extra_sevs.append((rid, sev))
 
-    for idx, item in enumerate(raw.get("extra_rules") or []):
+    rules_extra = raw.get("extra_rules")
+    if rules_extra is not None and not isinstance(rules_extra, list):
+        raise ValueError("'extra_rules' must be a list")
+    for idx, item in enumerate(rules_extra or []):
         if not isinstance(item, dict) or ("pattern" not in item and "path" not in item):
             raise ValueError(f"extra_rules[{idx}] must be a table with 'pattern' and/or 'path'")
         rid = str(item.get("rule_id") or f"ASG-CUSTOM-{len(extra) + len(extra_paths) + 1:03d}")
         sev = _parse_severity(item.get("severity"), rid)
         if "pattern" in item:
-            pat = str(item["pattern"])
-            re.compile(pat)
+            pat = _compile_nonempty_regex(str(item["pattern"]), f"extra_rules[{idx}]")
             msg = str(item.get("message") or f"Matched custom rule {rid}")
             extra.append((rid, pat, msg))
             extra_sevs.append((rid, sev))
@@ -345,42 +159,33 @@ def _build_policy_from_dict(raw: dict[str, Any]) -> GuardPolicy:
             if pth not in protected_paths:
                 protected_paths.append(pth)
 
-    allow_cmds = [str(c).strip() for c in (raw.get("allowlist_commands") or []) if str(c).strip()]
-    allow_pats = [str(p) for p in (raw.get("allowlist_patterns") or [])]
+    allow_cmds = [c.strip() for c in _require_str_list(raw, "allowlist_commands") if c.strip()]
+    allow_pats = _require_str_list(raw, "allowlist_patterns")
     allow_tbl = raw.get("allowlist")
     if isinstance(allow_tbl, dict):
-        allow_cmds.extend(str(c).strip() for c in (allow_tbl.get("commands") or []) if str(c).strip())
-        allow_pats.extend(str(p) for p in (allow_tbl.get("patterns") or []))
+        allow_cmds.extend(c.strip() for c in _require_str_list(allow_tbl, "commands") if c.strip())
+        allow_pats.extend(_require_str_list(allow_tbl, "patterns"))
     elif allow_tbl is not None:
         raise ValueError("'allowlist' must be a table with 'commands' and/or 'patterns'")
-    for pat in allow_pats:
-        re.compile(pat)
+    for idx, pat in enumerate(allow_pats):
+        _compile_nonempty_regex(pat, f"allowlist_patterns[{idx}]")
 
     return GuardPolicy(
         disabled_rules=frozenset(disabled),
         warn_only_rules=frozenset(warn_only),
         block_rules=frozenset(blocked),
-        protected_containers=frozenset(str(c) for c in (raw.get("protected_containers") or [])),
-        protected_prefixes=tuple(str(p) for p in (raw.get("protected_prefixes") or [])),
+        protected_containers=frozenset(_require_str_list(raw, "protected_containers")),
+        protected_prefixes=tuple(_require_str_list(raw, "protected_prefixes")),
         extra_deny_patterns=tuple(extra),
         extra_rule_severities=tuple(extra_sevs),
         extra_path_rules=tuple(extra_paths),
         allowlist_commands=tuple(allow_cmds),
         allowlist_patterns=tuple(allow_pats),
-        fail_on_warn=bool(raw.get("fail_on_warn", False)),
-        inspect_scripts=bool(raw.get("inspect_scripts", True)),
-        inspect_writes=bool(raw.get("inspect_writes", True)),
+        fail_on_warn=_require_bool(raw, "fail_on_warn", False),
+        inspect_scripts=_require_bool(raw, "inspect_scripts", True),
+        inspect_writes=_require_bool(raw, "inspect_writes", True),
         protected_paths=tuple(protected_paths),
     )
-
-
-def _parse_severity(raw_sev: Any, rid: str) -> Severity:
-    if raw_sev is None:
-        return Severity.CRITICAL
-    sev = _SEVERITY_MAP.get(str(raw_sev).strip().lower())
-    if sev is None:
-        raise ValueError(f"Invalid severity for {rid!r}: {raw_sev!r}")
-    return sev
 
 
 def load_policy(path: str | Path) -> GuardPolicy:
@@ -402,3 +207,12 @@ def load_policy(path: str | Path) -> GuardPolicy:
         if not isinstance(raw, dict):
             raise ValueError("Policy JSON root must be an object")
     return _build_policy_from_dict(raw)
+
+
+__all__ = [
+    "DEFAULT_TOML_FILENAME",
+    "_parse_toml_fallback",
+    "discover_policy_path",
+    "load_policy",
+    "parse_toml",
+]

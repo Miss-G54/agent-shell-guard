@@ -45,12 +45,16 @@ _DEFAULT_GUARD_DIRS = (
     ".codex",
     ".opencode",
     ".windsurf",
+    ".cline",
+    ".kiro",
+    ".openworker",
 )
 _WRITE_VERBS = frozenset(
     {
         "rm",
         "mv",
         "cp",
+        "rsync",
         "tee",
         "truncate",
         "unlink",
@@ -142,23 +146,53 @@ def _is_in_place_editor(seg: ParsedSegment) -> bool:
 
 
 def _downloader_guard_target(seg: ParsedSegment, policy: GuardPolicy) -> str:
-    exe = seg.executable
+    exe = seg.executable.lower()
     args = seg.args
     if exe == "curl":
         flags = ("-o", "--output")
+        short_ch = "o"
+        dir_flags = ("--output-dir",)
     elif exe == "wget":
         flags = ("-O", "--output-document")
+        short_ch = "O"
+        dir_flags = ("-P", "--directory-prefix")
     else:
         return ""
-    for idx, tok in enumerate(args):
-        cand = ""
-        if tok in flags and idx + 1 < len(args):
-            cand = args[idx + 1]
-        elif tok.startswith(f"{flags[1]}="):
-            cand = tok.split("=", 1)[1]
-        elif tok.startswith(flags[0]) and len(tok) > 2:
-            cand = tok[2:]
-        if cand and is_protected_guard_path(cand, policy):
+    out_dir = ""
+    cands: list[str] = []
+    i = 0
+    while i < len(args):
+        tok = args[i]
+        if tok in dir_flags and i + 1 < len(args):
+            out_dir = args[i + 1]
+            i += 2
+            continue
+        if any(tok.startswith(f"{df}=") for df in dir_flags):
+            out_dir = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if tok in flags and i + 1 < len(args):
+            cands.append(args[i + 1])
+            i += 2
+            continue
+        if tok.startswith(f"{flags[1]}="):
+            cands.append(tok.split("=", 1)[1])
+            i += 1
+            continue
+        if tok.startswith("-") and not tok.startswith("--") and short_ch in tok[1:]:
+            after = tok[1 + tok[1:].index(short_ch) + 1 :]
+            if after:
+                cands.append(after)
+            elif i + 1 < len(args):
+                cands.append(args[i + 1])
+                i += 2
+                continue
+        i += 1
+    for cand in cands:
+        full = posixpath.join(out_dir, cand) if out_dir and "/" not in cand else cand
+        if is_protected_guard_path(full, policy):
+            return full
+        if is_protected_guard_path(cand, policy):
             return cand
     return ""
 
@@ -196,12 +230,11 @@ def _guard_dir_tamper_target(seg: ParsedSegment) -> str:
         for tok in args:
             if not tok.startswith("-") and _is_protected_guard_dir(tok):
                 return tok
-    elif exe in ("rmdir", "chmod", "chown"):
+    elif exe in ("rmdir", "chmod", "chown", "ln"):
         for tok in args:
             if not tok.startswith("-") and _is_protected_guard_dir(tok):
                 return tok
     elif exe == "mv":
-        has_t = any(t in ("-t", "--target-directory") or t.startswith("--target-directory=") for t in args)
         pos: list[str] = []
         i = 0
         while i < len(args):
@@ -210,15 +243,18 @@ def _guard_dir_tamper_target(seg: ParsedSegment) -> str:
                 pos.extend(args[i + 1 :])
                 break
             if tok in ("-t", "--target-directory", "-S", "--suffix"):
+                if tok in ("-t", "--target-directory") and i + 1 < len(args):
+                    pos.append(args[i + 1])
                 i += 2
                 continue
-            if not tok.startswith("-"):
+            if tok.startswith("--target-directory="):
+                pos.append(tok.split("=", 1)[1])
+            elif not tok.startswith("-"):
                 pos.append(tok)
             i += 1
-        sources = pos if has_t else (pos[:-1] if len(pos) >= 2 else [])
-        for src in sources:
-            if _is_protected_guard_dir(src):
-                return src
+        for candidate in pos:
+            if _is_protected_guard_dir(candidate):
+                return candidate
     return ""
 
 

@@ -1,6 +1,8 @@
 """Network pipe-to-shell, secret exfiltration, credential vault, and headless TTY hang rules."""
 from __future__ import annotations
 
+import re
+
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.net_tty_helpers import (
     DNS_SINKS,
@@ -15,6 +17,7 @@ from agent_shell_guard.net_tty_helpers import (
     emits_secret_env_var,
     extract_downloaded_targets,
     extract_rename_or_copy,
+    extract_stdout_redirects,
     extract_tee_targets,
     has_remote_fetch,
     is_decoder_stage,
@@ -145,7 +148,7 @@ def _check_staged_fetch_exec(segments: list[ParsedSegment]) -> list[Finding]:
     for seg in segments:
         if seg.prev_sep == "|":
             if pipe_from_remote:
-                for p in extract_tee_targets(seg):
+                for p in (*extract_tee_targets(seg), *extract_stdout_redirects(seg.raw)):
                     _register_download(p, downloaded_exact, downloaded_names)
             continue
         pipe_from_remote = has_remote_fetch(seg)
@@ -177,11 +180,14 @@ def _check_staged_fetch_exec(segments: list[ParsedSegment]) -> list[Finding]:
         interp = (
             is_shell_interpreter(seg.executable)
             or segment_invokes_shell(seg)
-            or seg.executable.lower() in ("source", ".", *EXEC_WRAPPERS)
+            or seg.executable.lower() in ("source", ".", "eval", *EXEC_WRAPPERS)
         )
         if not executed and interp:
-            for tok in seg.args:
-                if tok.startswith("-"):
+            cand_tokens = list(seg.args)
+            if seg.executable.lower() == "eval":
+                cand_tokens.extend(re.split(r"[\s()\"'`;<>|&]+", seg.raw))
+            for tok in cand_tokens:
+                if not tok or tok.startswith("-"):
                     continue
                 t_norm, t_base = norm_exec_candidate(tok)
                 if t_norm in downloaded_exact or (t_base and t_base in downloaded_names):

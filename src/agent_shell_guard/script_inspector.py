@@ -1,6 +1,7 @@
 """Write-then-execute script inspection and guard-config tampering checks (`ASG-GUARD-001`)."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -294,10 +295,24 @@ def collect_referenced_inline_scripts(
 
 def extract_file_write_info(payload: dict[str, Any]) -> tuple[str, str] | None:
     """Extract (file_path, content) if payload is a Write/Edit PreToolUse event."""
-    tool_name = str(payload.get("tool_name") or payload.get("toolName") or "").strip().lower()
+    tcall = payload.get("toolCall")
+    raw_name = payload.get("tool_name") or payload.get("toolName")
+    if not raw_name and isinstance(tcall, dict):
+        raw_name = tcall.get("name") or tcall.get("toolName")
+    tool_name = str(raw_name or "").strip().lower()
     if tool_name not in _FILE_WRITE_TOOLS:
         return None
-    t_in = payload.get("tool_input") or payload.get("toolArgs")
+    t_in: Any = payload.get("tool_input")
+    if t_in is None:
+        if "toolArgs" in payload:
+            t_in = payload.get("toolArgs")
+        elif isinstance(tcall, dict):
+            t_in = tcall.get("args")
+    if isinstance(t_in, str):
+        try:
+            t_in = json.loads(t_in)
+        except json.JSONDecodeError:
+            return None
     if not isinstance(t_in, dict):
         return None
     path = ""
@@ -341,12 +356,27 @@ def is_python_script_write(file_path: str, content: str) -> bool:
     return bool(re.match(r"^#!\s*/(?:usr/)?bin/(?:env\s+)?python(?:\d+(?:\.\d+)*)?\b", first_line))
 
 
+def detect_inline_script_runtime(file_path: str, content: str) -> str | None:
+    """Return runtime name ('node'|'perl'|'ruby') if a written file targets an inline-eval runtime."""
+    lower = file_path.lower()
+    if lower.endswith((".js", ".mjs", ".cjs", ".ts")):
+        return "node"
+    if lower.endswith(".pl"):
+        return "perl"
+    if lower.endswith(".rb"):
+        return "ruby"
+    first_line = content.lstrip().splitlines()[0] if content.strip() else ""
+    m = re.match(r"^#!\s*/(?:usr/)?bin/(?:env\s+)?(node|nodejs|bun|deno|perl|ruby)\b", first_line)
+    return m.group(1) if m else None
+
+
 __all__ = [
     "_norm_path_for_match",
     "check_guard_tampering",
     "collect_referenced_inline_scripts",
     "collect_referenced_python_scripts",
     "collect_referenced_scripts",
+    "detect_inline_script_runtime",
     "extract_file_write_info",
     "is_protected_guard_path",
     "is_python_script_write",
