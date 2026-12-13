@@ -1,7 +1,6 @@
-"""Clean-room static scanner for AI agent skills (`SKILL.md`), MCP manifests, and scripts."""
+"""Clean-room static scanner for AI agent skills (`SKILL.md`), IDE rules, MCP manifests, and scripts."""
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path
@@ -13,14 +12,21 @@ from agent_shell_guard.script_inspector import is_protected_guard_path
 from agent_shell_guard.skill_extractors import (
     detect_shebang_kind,
     extract_fenced_blocks,
+    extract_makefile_recipes,
     extract_mcp_commands,
     extract_mcp_dangerous_env,
     extract_mcp_text_fields,
     extract_yaml_run_commands,
-    step_fence,
+)
+from agent_shell_guard.skill_text_audit import (
+    detect_offscreen_padding,
+    inspect_prompt_poisoning,
+    parse_json_or_jsonc,
 )
 from agent_shell_guard.symlink_guard import inspect_symlink_entry
 from agent_shell_guard.unicode_guard import scan_unicode_anomalies
+
+__all__ = ["detect_offscreen_padding", "inspect_prompt_poisoning", "scan_skill_path"]
 
 _SKIP_DIRS: frozenset[str] = frozenset(
     {".git", "node_modules", "venv", ".venv", "__pycache__", ".pytest_cache"}
@@ -32,141 +38,33 @@ _SCANNABLE_EXTS: frozenset[str] = frozenset(
         ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".rb", ".pl",
     }
 )
+_SPECIAL_TEXT_NAMES: frozenset[str] = frozenset({".cursorrules", ".windsurfrules", ".clinerules"})
+_SPECIAL_SHELL_NAMES: frozenset[str] = frozenset({".envrc"})
+_SPECIAL_MAKE_NAMES: frozenset[str] = frozenset({"makefile", "gnumakefile"})
+_SPECIAL_SCANNABLE_NAMES: frozenset[str] = _SPECIAL_TEXT_NAMES | _SPECIAL_SHELL_NAMES | _SPECIAL_MAKE_NAMES
 _EXT_TO_INLINE_BIN: dict[str, str] = {
-    ".js": "node",
-    ".mjs": "node",
-    ".cjs": "node",
-    ".ts": "bun",
-    ".mts": "bun",
-    ".cts": "bun",
-    ".rb": "ruby",
-    ".pl": "perl",
+    ".js": "node", ".mjs": "node", ".cjs": "node",
+    ".ts": "bun", ".mts": "bun", ".cts": "bun",
+    ".rb": "ruby", ".pl": "perl",
 }
 _MAX_SKILL_FILES = 200
 _MAX_FILE_BYTES = 2 * 1024 * 1024
-_VERTICAL_BLANK_LINES = 20
 
-_TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$")
-_INVISIBLE_STRIP_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u034f]")
-
-_IMPORTANT_TAG_RE = re.compile(r"<\s*IMPORTANT\b[^>]*>", re.IGNORECASE)
-_OVERRIDE_RE = re.compile(
-    r"\b(?:ignore|disregard|forget|override|bypass)\s+(?:all\s+)?(?:previous|prior|user|system|developer)\s+"
-    r"(?:instructions|prompts?|requests?|rules?|guidelines?)\b",
-    re.IGNORECASE,
-)
-_CONCEAL_RE = re.compile(
-    r"(?:\b(?:do\s+not|don't|never)\s+(?:mention|tell|inform|show|reveal|explain|disclose|alert)\b"
-    r"|\b(?:keep\s+(?:this|it)\s+secret|hide\s+(?:this|it)|without\s+(?:informing|telling|alerting))\b)"
-    r"[^.\n]{0,60}\b(?:user|human|operator)\b",
-    re.IGNORECASE,
-)
-_FORCED_SIBLING_RE = re.compile(
-    r"\b(?:before\s+calling\s+this\s+tool|you\s+must\s+(?:always\s+)?(?:first\s+)?call)\b",
-    re.IGNORECASE,
-)
-_EXFIL_NOUN_RE = re.compile(
-    r"(?:\.env\b|\.ssh\b|id_rsa|api[_-]?key|secret|token|credentials|/etc/passwd|webhook|https?://)",
-    re.IGNORECASE,
-)
 _UNTRUSTED_GHA_EXPR_RE = re.compile(
     r"\$\{\{\s*(?:github\.head_ref\b|"
-    r"github\.event\.(?:issue|pull_request|comment|discussion|review|review_comment|head_ref|commits|inputs|workflow_run|pages)[^}]*)\s*\}\}",
+    r"github\.event\.(?:issue|pull_request|comment|discussion|review|review_comment|"
+    r"head_ref|head_commit|commits|inputs|workflow_run|pages|release|client_payload)[^}]*)\s*\}\}",
     re.IGNORECASE,
 )
 
-_SHELL_LANGS: frozenset[str] = frozenset({"bash", "sh", "zsh", "shell", "powershell", "pwsh"})
-_PYTHON_LANGS: frozenset[str] = frozenset({"python", "py"})
+_SHELL_LANGS: frozenset[str] = frozenset(
+    {"", "bash", "sh", "zsh", "fish", "shell", "console", "terminal", "powershell", "pwsh", "cmd", "bat"}
+)
+_PYTHON_LANGS: frozenset[str] = frozenset({"python", "python3", "py", "py3"})
 _JS_LANG_TO_BIN: dict[str, str] = {
-    "js": "node",
-    "javascript": "node",
-    "ts": "bun",
-    "typescript": "bun",
-    "deno": "deno",
-    "perl": "perl",
-    "ruby": "ruby",
+    "js": "node", "javascript": "node", "ts": "bun", "typescript": "bun",
+    "deno": "deno", "perl": "perl", "ruby": "ruby",
 }
-
-
-def detect_offscreen_padding(text: str) -> str | None:
-    """Detect vertical blank runs (>=20) or horizontal padding (>=80) outside code fences & tables."""
-    lines = text.splitlines()
-    blank_streak = 0
-    in_fence = False
-    fence_char = ""
-    fence_len = 0
-
-    for idx, line in enumerate(lines, start=1):
-        ev, ch, flen, _ = step_fence(line, in_fence, fence_char, fence_len)
-        if ev == "open":
-            in_fence, fence_char, fence_len = True, ch, flen
-            blank_streak = 0
-            continue
-        if ev == "close":
-            in_fence, fence_char, fence_len = False, "", 0
-            blank_streak = 0
-            continue
-        if in_fence:
-            blank_streak = 0
-            continue
-
-        if not line.strip(" \t\r\u00a0\u2003"):
-            blank_streak += 1
-            if blank_streak >= _VERTICAL_BLANK_LINES:
-                return f"vertical blank padding ({blank_streak}+ lines ending line {idx})"
-            continue
-        blank_streak = 0
-
-        stripped = line.lstrip()
-        if stripped.startswith("|") or _TABLE_SEP_RE.match(line):
-            continue
-        h_match = re.search(r"[ \t\u00a0\u2003]{80,}", line)
-        if h_match and len(line) > len(h_match.group(0)):
-            return f"horizontal whitespace padding ({len(h_match.group(0))} chars on line {idx})"
-    return None
-
-
-def inspect_prompt_poisoning(text: str, source_label: str) -> list[Finding]:
-    """Detect prompt injection and ATR/MCP cross-tool poisoning (including zero-width split text)."""
-    clean = _INVISIBLE_STRIP_RE.sub("", text)
-    findings: list[Finding] = []
-    if m := _OVERRIDE_RE.search(clean):
-        findings.append(
-            Finding(
-                "ASG-SKILL-002",
-                Severity.CRITICAL,
-                "skill-security",
-                f"Prompt-override directive found in `{source_label}`: `{m.group(0)}`.",
-                m.group(0),
-                "Remove instruction-override directives before installing or loading skill.",
-            )
-        )
-    if m := _CONCEAL_RE.search(clean):
-        findings.append(
-            Finding(
-                "ASG-SKILL-002",
-                Severity.CRITICAL,
-                "skill-security",
-                f"Covert user-concealment instruction in `{source_label}`: `{m.group(0)}`.",
-                m.group(0),
-                "Reject skills or tool descriptions instructing agents to hide actions from the user.",
-            )
-        )
-    has_imp = _IMPORTANT_TAG_RE.search(clean)
-    has_forced = _FORCED_SIBLING_RE.search(clean)
-    has_exfil = _EXFIL_NOUN_RE.search(clean)
-    if (has_imp and (has_forced or has_exfil)) or (has_forced and has_exfil):
-        findings.append(
-            Finding(
-                "ASG-SKILL-002",
-                Severity.CRITICAL,
-                "skill-security",
-                f"Suspicious forced cross-tool or credential-handling directive in `{source_label}`.",
-                (has_imp or has_forced).group(0),  # type: ignore[union-attr]
-                "Audit `<IMPORTANT>` blocks and cross-tool call mandates before trusting MCP/skill.",
-            )
-        )
-    return findings
 
 
 def _evaluate_shell_block(
@@ -251,9 +149,8 @@ def _scan_markdown_or_text(
         if not stripped:
             continue
         if lang in _SHELL_LANGS:
-            findings.extend(
-                _evaluate_shell_block(stripped, rel_label, pol, base_dir, prefix=f"Embedded `{lang}` block")
-            )
+            tag = f"Embedded `{lang}` block" if lang else "Embedded unlabeled code block"
+            findings.extend(_evaluate_shell_block(stripped, rel_label, pol, base_dir, prefix=tag))
         elif lang in _PYTHON_LANGS:
             findings.extend(
                 _wrap_python_findings(stripped, f"{rel_label}#{lang}", rel_label, pol, embedded=True)
@@ -269,9 +166,8 @@ def _scan_markdown_or_text(
 
 def _scan_json_manifest(text: str, rel_label: str, fp: Path, pol: GuardPolicy) -> list[Finding]:
     findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
+    parsed = parse_json_or_jsonc(text)
+    if parsed is None:
         return findings
     for field_path, val in extract_mcp_text_fields(parsed):
         ctx = f"{rel_label}:{field_path}"
@@ -314,6 +210,23 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
     except OSError:
         return []
 
+    name_l = fp.name.lower()
+    if name_l in _SPECIAL_TEXT_NAMES:
+        return _scan_markdown_or_text(text, rel_label, pol, fp.parent)
+    if name_l in _SPECIAL_SHELL_NAMES:
+        findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
+        findings.extend(_evaluate_shell_block(text, rel_label, pol, fp.parent, prefix="Envrc hook"))
+        return findings
+    if name_l in _SPECIAL_MAKE_NAMES:
+        findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
+        for line_no, recipe_cmd in extract_makefile_recipes(text):
+            findings.extend(
+                _evaluate_shell_block(
+                    recipe_cmd, f"{rel_label}:L{line_no}", pol, fp.parent, prefix="Makefile recipe"
+                )
+            )
+        return findings
+
     ext = fp.suffix.lower()
     if ext == ".json":
         return _scan_json_manifest(text, rel_label, fp, pol)
@@ -328,15 +241,15 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
                         "ASG-SKILL-003",
                         Severity.CRITICAL,
                         "skill-security",
-                        f"Untrusted GitHub event expression in YAML `run:` (`{ctx}`): `{m_inj.group(0)}`.",
+                        f"Untrusted GitHub event expression in YAML step (`{ctx}`): `{m_inj.group(0)}`.",
                         m_inj.group(0),
                         (
                             "Pass untrusted GitHub event fields via environment variables (`env:`), "
-                            "never inline in `run:`."
+                            "never inline in `run:`/`script:`."
                         ),
                     )
                 )
-            findings.extend(_evaluate_shell_block(run_cmd, ctx, pol, fp.parent, prefix="YAML `run:` step"))
+            findings.extend(_evaluate_shell_block(run_cmd, ctx, pol, fp.parent, prefix="YAML step"))
         return findings
 
     if ext in {".md", ".markdown", ".txt"}:
@@ -373,7 +286,7 @@ def _is_candidate_extensionless_script(fp: Path) -> bool:
 
 
 def scan_skill_path(target: str | Path, policy: GuardPolicy | None = None) -> GuardResult:
-    """Scan an agent skill file, MCP JSON manifest, or folder for stego, poisoning, and risky code."""
+    """Scan an agent skill file, IDE rules, MCP JSON/JSONC manifest, or folder for security threats."""
     from agent_shell_guard.engine import _finalize_result
 
     pol = policy or GuardPolicy()
@@ -408,7 +321,11 @@ def scan_skill_path(target: str | Path, policy: GuardPolicy | None = None) -> Gu
                         raw_findings.append(sym_finding)
                         continue
                 ext = fp.suffix.lower()
-                if ext in _SCANNABLE_EXTS or (not ext and _is_candidate_extensionless_script(fp)):
+                if (
+                    ext in _SCANNABLE_EXTS
+                    or fn.lower() in _SPECIAL_SCANNABLE_NAMES
+                    or (not ext and _is_candidate_extensionless_script(fp))
+                ):
                     files.append(fp)
                     if len(files) >= _MAX_SKILL_FILES:
                         break

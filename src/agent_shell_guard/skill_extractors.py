@@ -1,47 +1,45 @@
-"""Clean-room extractors for Markdown fences, YAML `run:` steps, MCP JSON, and shebangs."""
+"""Clean-room extractors for Markdown fences, YAML steps, Makefile recipes, MCP JSON, and shebangs."""
 from __future__ import annotations
 
 import re
 import shlex
 
 _FENCE_OPEN_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*([^\s`~]*)(.*)$")
-_YAML_RUN_RE = re.compile(r'^([ \t]*(?:-[ \t]+)?)(?:run|"run"|\'run\')[ \t]*:(.*)$')
+_YAML_EXEC_KEY_RE = re.compile(
+    r'^([ \t]*(?:-[ \t]+)?)(?:run|"run"|\'run\'|script|"script"|\'script\''
+    r'|before_script|after_script)[ \t]*:(.*)$'
+)
 _SHEBANG_BIN_MAP: dict[str, str] = {
-    "sh": "shell",
-    "bash": "shell",
-    "zsh": "shell",
-    "dash": "shell",
-    "ash": "shell",
-    "ksh": "shell",
-    "pwsh": "shell",
-    "powershell": "shell",
-    "python": "python",
-    "python3": "python",
-    "node": "node",
-    "nodejs": "node",
-    "bun": "bun",
-    "deno": "deno",
-    "perl": "perl",
-    "ruby": "ruby",
+    "sh": "shell", "bash": "shell", "zsh": "shell", "dash": "shell", "ash": "shell",
+    "ksh": "shell", "pwsh": "shell", "powershell": "shell", "python": "python",
+    "python3": "python", "node": "node", "nodejs": "node", "bun": "bun", "deno": "deno",
+    "perl": "perl", "ruby": "ruby",
 }
 
 DANGEROUS_MCP_ENV_VARS: frozenset[str] = frozenset(
     {
-        "LD_PRELOAD",
-        "LD_AUDIT",
-        "DYLD_INSERT_LIBRARIES",
-        "DYLD_FORCE_FLAT_NAMESPACE",
-        "NODE_OPTIONS",
-        "PYTHONSTARTUP",
-        "BASH_ENV",
-        "ENV",
-        "PROMPT_COMMAND",
-        "PERL5OPT",
-        "RUBYOPT",
-        "JAVA_TOOL_OPTIONS",
+        "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH", "DYLD_FORCE_FLAT_NAMESPACE", "NODE_OPTIONS", "PYTHONSTARTUP",
+        "PYTHONPATH", "BASH_ENV", "ENV", "PROMPT_COMMAND", "ZDOTDIR", "PERL5OPT",
+        "PERL5LIB", "RUBYOPT", "RUBYLIB", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS",
+        "JDK_JAVA_OPTIONS", "RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER",
+        "PHP_INI_SCAN_DIR", "GCONV_PATH", "GIT_SSH_COMMAND", "GIT_EXTERNAL_DIFF",
+        "GIT_ASKPASS",
     }
 )
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_TEXT_FIELD_KEYS = frozenset(
+    {
+        "description", "prompt", "systemPrompt", "system_prompt",
+        "developerPrompt", "developer_prompt", "instructions", "hint",
+    }
+)
+_LIFECYCLE_CMD_KEYS = frozenset(
+    {
+        "onCreateCommand", "updateContentCommand", "postCreateCommand",
+        "postStartCommand", "postAttachCommand", "initializeCommand", "cmd",
+    }
+)
 
 
 def step_fence(
@@ -52,10 +50,11 @@ def step_fence(
         m = _FENCE_OPEN_RE.match(line)
         if not m:
             return ("none", "", 0, "")
-        marker, lang, rest = m.group(1), m.group(2), m.group(3)
-        if marker[0] == "`" and "`" in (lang + rest):
+        marker, raw_lang, rest = m.group(1), m.group(2), m.group(3)
+        if marker[0] == "`" and "`" in (raw_lang + rest):
             return ("none", "", 0, "")
-        return ("open", marker[0], len(marker), lang.lower())
+        clean_lang = re.split(r"[,:{(]", raw_lang, maxsplit=1)[0].lower()
+        return ("open", marker[0], len(marker), clean_lang)
     stripped = line.strip()
     if stripped and len(stripped) >= fence_len and set(stripped) == {fence_char}:
         return ("close", "", 0, "")
@@ -93,7 +92,7 @@ def extract_mcp_text_fields(obj: object, prefix: str = "") -> list[tuple[str, st
     if isinstance(obj, dict):
         for k, v in obj.items():
             sub_key = f"{prefix}.{k}" if prefix else str(k)
-            if k in ("description", "prompt", "systemPrompt", "instructions") and isinstance(v, str):
+            if k in _TEXT_FIELD_KEYS and isinstance(v, str):
                 out.append((sub_key, v))
             elif isinstance(v, (dict, list)):
                 out.extend(extract_mcp_text_fields(v, sub_key))
@@ -114,19 +113,20 @@ def _env_assignments_prefix(env_obj: object) -> str:
 
 
 def extract_mcp_dangerous_env(obj: object, prefix: str = "") -> list[tuple[str, str, str]]:
-    """Extract high-risk dynamic-linker/runtime-injection env vars from MCP JSON configs."""
+    """Extract high-risk dynamic-linker/runtime-injection env vars from MCP/config JSON."""
     out: list[tuple[str, str, str]] = []
     if isinstance(obj, dict):
-        env_obj = obj.get("env")
-        if isinstance(env_obj, dict):
-            env_prefix = f"{prefix}.env" if prefix else "env"
-            for k, v in env_obj.items():
-                if isinstance(k, str) and k.upper() in DANGEROUS_MCP_ENV_VARS and v is not None:
-                    val_s = str(v).strip()
-                    if val_s:
-                        out.append((f"{env_prefix}.{k}", k, val_s))
+        for env_key in ("env", "environment"):
+            env_obj = obj.get(env_key)
+            if isinstance(env_obj, dict):
+                env_prefix = f"{prefix}.{env_key}" if prefix else env_key
+                for k, v in env_obj.items():
+                    if isinstance(k, str) and k.upper() in DANGEROUS_MCP_ENV_VARS and v is not None:
+                        val_s = str(v).strip()
+                        if val_s:
+                            out.append((f"{env_prefix}.{k}", k, val_s))
         for k, v in obj.items():
-            if k == "env":
+            if k in ("env", "environment"):
                 continue
             sub_key = f"{prefix}.{k}" if prefix else str(k)
             if isinstance(v, (dict, list)):
@@ -137,8 +137,21 @@ def extract_mcp_dangerous_env(obj: object, prefix: str = "") -> list[tuple[str, 
     return out
 
 
+def _flatten_cmd_value(val: object, sub_key: str) -> list[tuple[str, str]]:
+    if isinstance(val, str) and val.strip():
+        return [(sub_key, val.strip())]
+    if isinstance(val, list) and val and all(isinstance(x, (str, int, float, bool)) for x in val):
+        return [(sub_key, shlex.join([str(x) for x in val]))]
+    if isinstance(val, dict):
+        out: list[tuple[str, str]] = []
+        for name, sub_v in val.items():
+            out.extend(_flatten_cmd_value(sub_v, f"{sub_key}.{name}"))
+        return out
+    return []
+
+
 def extract_mcp_commands(obj: object, prefix: str = "") -> list[tuple[str, str]]:
-    """Extract runnable command/args/env strings and npm lifecycle scripts from JSON structures."""
+    """Extract runnable command/args/env strings, npm scripts, and devcontainer lifecycle hooks."""
     out: list[tuple[str, str]] = []
     if isinstance(obj, dict):
         raw_cmd = obj.get("command")
@@ -149,7 +162,7 @@ def extract_mcp_commands(obj: object, prefix: str = "") -> list[tuple[str, str]]
                 joined = shlex.join([raw_cmd.strip(), *arg_strs])
             else:
                 joined = raw_cmd.strip()
-            env_pref = _env_assignments_prefix(obj.get("env"))
+            env_pref = _env_assignments_prefix(obj.get("env") or obj.get("environment"))
             full_cmd = f"{env_pref} {joined}" if env_pref else joined
             out.append((f"{prefix}.command" if prefix else "command", full_cmd))
         for k, v in obj.items():
@@ -158,6 +171,8 @@ def extract_mcp_commands(obj: object, prefix: str = "") -> list[tuple[str, str]]
                 for s_name, s_val in v.items():
                     if isinstance(s_val, str) and s_val.strip():
                         out.append((f"{sub_key}.{s_name}", s_val.strip()))
+            elif k in _LIFECYCLE_CMD_KEYS:
+                out.extend(_flatten_cmd_value(v, sub_key))
             elif isinstance(v, (dict, list)):
                 out.extend(extract_mcp_commands(v, sub_key))
     elif isinstance(obj, list):
@@ -173,22 +188,22 @@ def _unquote_yaml_scalar(val: str) -> str:
 
 
 def extract_yaml_run_commands(text: str) -> list[tuple[int, str]]:
-    """Extract single-line, quoted, and block-scalar `run:` steps (including `- run: |`) from YAML."""
+    """Extract single-line, block-scalar, and list-item `run:` / `script:` steps from YAML."""
     lines = text.splitlines()
     out: list[tuple[int, str]] = []
     i = 0
     while i < len(lines):
-        m = _YAML_RUN_RE.match(lines[i])
+        m = _YAML_EXEC_KEY_RE.match(lines[i])
         if not m:
             i += 1
             continue
         lead_prefix = m.group(1)
-        # For list items like `  - run: |`, body indent only needs to exceed `-` column, not `  - `.
         base_indent = len(lead_prefix) - len(lead_prefix.lstrip(" \t"))
         if "-" not in lead_prefix:
             base_indent = len(lead_prefix)
         val = m.group(2).strip()
-        if val.startswith(("|", ">")):
+        if val.startswith(("|", ">")) or not val:
+            is_list = not val
             buf: list[str] = []
             j = i + 1
             while j < len(lines):
@@ -199,7 +214,15 @@ def extract_yaml_run_commands(text: str) -> list[tuple[int, str]]:
                 cur_indent = len(raw_ln) - len(raw_ln.lstrip(" \t"))
                 if cur_indent <= base_indent:
                     break
-                buf.append(raw_ln.strip())
+                piece = raw_ln.strip()
+                if is_list:
+                    if not piece.startswith("-"):
+                        break
+                    item = _unquote_yaml_scalar(piece[1:].strip())
+                    if item:
+                        out.append((j + 1, item))
+                else:
+                    buf.append(piece)
                 j += 1
             if buf:
                 out.append((i + 1, "\n".join(buf)))
@@ -209,6 +232,27 @@ def extract_yaml_run_commands(text: str) -> list[tuple[int, str]]:
             if cleaned:
                 out.append((i + 1, cleaned))
             i += 1
+    return out
+
+
+def extract_makefile_recipes(text: str) -> list[tuple[int, str]]:
+    """Extract tab-indented shell recipe lines from a Makefile, stripping `@`/`-`/`+` prefixes."""
+    out: list[tuple[int, str]] = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("\t"):
+            start_no = i + 1
+            parts = [ln.lstrip("\t")]
+            while parts[-1].rstrip().endswith("\\") and i + 1 < len(lines):
+                parts[-1] = parts[-1].rstrip()[:-1]
+                i += 1
+                parts.append(lines[i].strip())
+            cmd = " ".join(p.strip() for p in parts).lstrip("@-+").strip()
+            if cmd and not cmd.startswith("#"):
+                out.append((start_no, cmd))
+        i += 1
     return out
 
 
