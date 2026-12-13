@@ -5,6 +5,11 @@ import os
 import re
 from pathlib import Path
 
+from agent_shell_guard.cicd_supply_audit import (
+    audit_cicd_yaml,
+    audit_package_json_supply_chain,
+    audit_pkg_config_file,
+)
 from agent_shell_guard.models import Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_python_ast import inspect_python_source
@@ -41,7 +46,10 @@ _SCANNABLE_EXTS: frozenset[str] = frozenset(
 _SPECIAL_TEXT_NAMES: frozenset[str] = frozenset({".cursorrules", ".windsurfrules", ".clinerules"})
 _SPECIAL_SHELL_NAMES: frozenset[str] = frozenset({".envrc"})
 _SPECIAL_MAKE_NAMES: frozenset[str] = frozenset({"makefile", "gnumakefile"})
-_SPECIAL_SCANNABLE_NAMES: frozenset[str] = _SPECIAL_TEXT_NAMES | _SPECIAL_SHELL_NAMES | _SPECIAL_MAKE_NAMES
+_SPECIAL_PKG_CONFIG_NAMES: frozenset[str] = frozenset({".npmrc", "pip.conf", "pip.ini", ".pypirc", "uv.toml"})
+_SPECIAL_SCANNABLE_NAMES: frozenset[str] = (
+    _SPECIAL_TEXT_NAMES | _SPECIAL_SHELL_NAMES | _SPECIAL_MAKE_NAMES | _SPECIAL_PKG_CONFIG_NAMES
+)
 _EXT_TO_INLINE_BIN: dict[str, str] = {
     ".js": "node", ".mjs": "node", ".cjs": "node",
     ".ts": "bun", ".mts": "bun", ".cts": "bun",
@@ -199,6 +207,8 @@ def _scan_json_manifest(text: str, rel_label: str, fp: Path, pol: GuardPolicy) -
     for cmd_path, cmd_str in extract_mcp_commands(parsed):
         ctx = f"{rel_label}:{cmd_path}"
         findings.extend(_evaluate_shell_block(cmd_str, ctx, pol, fp.parent, prefix="JSON command/script"))
+    if fp.name.lower() == "package.json":
+        findings.extend(audit_package_json_supply_chain(parsed, rel_label))
     return findings
 
 
@@ -226,6 +236,10 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
                 )
             )
         return findings
+    if name_l in _SPECIAL_PKG_CONFIG_NAMES:
+        findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
+        findings.extend(audit_pkg_config_file(text, fp.name, rel_label))
+        return findings
 
     ext = fp.suffix.lower()
     if ext == ".json":
@@ -233,6 +247,7 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
 
     if ext in {".yaml", ".yml"}:
         findings = _scan_markdown_or_text(text, rel_label, pol, fp.parent)
+        findings.extend(audit_cicd_yaml(text, rel_label))
         for line_no, run_cmd in extract_yaml_run_commands(text):
             ctx = f"{rel_label}:L{line_no}"
             if m_inj := _UNTRUSTED_GHA_EXPR_RE.search(run_cmd):

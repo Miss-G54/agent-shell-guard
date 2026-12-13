@@ -230,6 +230,36 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         ),
     ),
     RuleSpec(
+        "ASG-PKG-003",
+        "Package install-hook bypass, malicious registry config, or unintended publish",
+        Severity.CRITICAL,
+        "supply_chain",
+        (
+            "Blocks `--ignore-scripts=false`/`--no-ignore-scripts`, malicious `.npmrc`/`pip.conf`/"
+            "`package.json` registry or hook directives, and flags unintended package publish commands."
+        ),
+    ),
+    RuleSpec(
+        "ASG-CICD-001",
+        "CI/CD pwn-request checkout or GITHUB_ENV/PATH untrusted injection",
+        Severity.CRITICAL,
+        "cicd",
+        (
+            "Blocks `pull_request_target` workflows checking out untrusted PR head refs and "
+            "untrusted `${{ github.event.* }}` writes into `GITHUB_ENV`/`GITHUB_PATH`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-CICD-002",
+        "Over-privileged CI workflow permissions or mutable third-party action ref",
+        Severity.HIGH,
+        "cicd",
+        (
+            "Flags `permissions: write-all` and unpinned third-party GitHub Actions pointing to "
+            "mutable branches (`@main`/`@master`) instead of 40-char commit SHAs."
+        ),
+    ),
+    RuleSpec(
         "ASG-CLOUD-001",
         "Destructive Kubernetes, IaC, or cloud resource wipe",
         Severity.CRITICAL,

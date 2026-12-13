@@ -1,6 +1,7 @@
 """Package-manager supply-chain execution guards (`ASG-PKG-001`, `ASG-PKG-002`)."""
 from __future__ import annotations
 
+from agent_shell_guard.cicd_supply_audit import check_pkg_install_hooks_and_publish
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.pkg_supply_helpers import (
     ARCHIVE_EXTS,
@@ -58,6 +59,7 @@ def check_package_supply_chain(segments: list[ParsedSegment]) -> list[Finding]:
 
         prog, args = normalize_pkg_invocation(seg)
         findings.extend(check_env_overrides(seg, prog))
+        findings.extend(check_pkg_install_hooks_and_publish(prog, args, seg.raw))
         if prog not in PKG_MANAGERS or not args:
             continue
 
