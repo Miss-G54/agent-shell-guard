@@ -47,8 +47,8 @@ _B64_FS_MUT_RE = re.compile(
 )
 
 _JS_RM_RE = re.compile(
-    r"(?:(?:\bfs(?:\.promises)?|promises)\s*(?:\.\s*(?:rmSync|rm|rmdirSync|rmdir)"
-    r"|\[\s*['\"](?:rmSync|rm|rmdirSync|rmdir)['\"]\s*\])"
+    r"(?:(?:\bfs(?:\.promises)?|promises|require\(\s*['\"](?:node:)?fs(?:/promises)?['\"]\s*\)(?:\s*\.\s*promises)?)\s*"
+    r"(?:\.\s*(?:rmSync|rm|rmdirSync|rmdir)|\[\s*['\"](?:rmSync|rm|rmdirSync|rmdir)['\"]\s*\])"
     r"|\bDeno\.(?:removeSync|remove)\b|\b(?:rmSync|rmdirSync))\s*\(((?:[^()]|\([^()]*\))+)\)"
 )
 _JS_SUBPROC_RE = re.compile(
@@ -77,7 +77,7 @@ _JS_NET_RE = re.compile(r"(?:\bnet\.(?:Socket|connect|createConnection)\b|\bnew\
 _JS_SH_RE = re.compile(r"(?:/bin/(?:ba|z|da)?sh|['\"](?:ba)?sh['\"]|cmd\.exe)")
 
 _PERL_RM_RE = re.compile(r"\b(?:rmtree|remove_tree)\s*\(?\s*['\"]([^'\"]+)['\"]")
-_PERL_CHMOD_RE = re.compile(r"\bchmod\s+0?(?:777|000)\s*,\s*['\"]([^'\"]+)['\"]")
+_PERL_CHMOD_RE = re.compile(r"\bchmod(?:\s+|\s*\(\s*)0?(?:777|000)\s*,\s*['\"]([^'\"]+)['\"]")
 _PERL_SUBPROC_RE = re.compile(
     r"(?:\b(?:system|exec)\s*\(((?:[^()]|\([^()]*\))+)\)|\b(?:system|exec)\s+['\"]([^'\"]+)['\"]"
     r"|`([^`]+)`|\bqx\{([^}]+)\}|\bqx\(([^)]+)\)|\bqx\[([^\]]+)\]|\bqx<([^>]+)>"
@@ -104,7 +104,7 @@ _RUBY_RM_RE = re.compile(
     r"(?:['\"]([^'\"]+)['\"]|(Dir\.home|ENV\[['\"]HOME['\"]\]))"
 )
 _RUBY_CHMOD_RE = re.compile(
-    r"\b(?:File|FileUtils)\.chmod(?:_R)?\s*\(?\s*0?(?:777|000)\s*,\s*['\"]([^'\"]+)['\"]"
+    r"\b(?:File|FileUtils)\.chmod(?:_R)?\s*\(?\s*0[oO]?(?:777|000)\s*,\s*['\"]([^'\"]+)['\"]"
 )
 _RUBY_SUBPROC_RE = re.compile(
     r"(?:\b(?:system|exec|spawn|IO\.popen|Open3\.(?:capture\w+|popen\w+))\s*\(((?:[^()]|\([^()]*\))+)\)"

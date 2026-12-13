@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.persist_evasion_helpers import (
+    HIST_ENV_UNSET_RE,
     HIST_UNSET_VARS,
     HIST_ZERO_RE,
     WIPE_VERBS,
@@ -164,6 +165,7 @@ def check_persistence_and_evasion(command: str, segments: list[ParsedSegment]) -
             or (exe_l == "unsetopt" and any(a in ("share_history", "append_history") for a in args_l))
             or (exe_l == "setopt" and "no_hist_save" in args_l)
             or bool(HIST_ZERO_RE.search(seg.raw))
+            or bool(HIST_ENV_UNSET_RE.search(seg.raw))
         )
         kill_self_hist = (
             exe_l == "kill"

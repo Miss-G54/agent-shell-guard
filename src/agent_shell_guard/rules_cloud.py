@@ -1,8 +1,7 @@
 """Kubernetes, IaC, Cloud (AWS/GCP/Azure), Vault, and IMDS guards (`ASG-CLOUD-001`, `ASG-CLOUD-002`)."""
 from __future__ import annotations
 
-import re
-
+from agent_shell_guard.cloud_iac_helpers import IMDS_RE, check_iac, check_vault
 from agent_shell_guard.cloud_k8s_helpers import (
     K8S_BINS,
     check_helm,
@@ -14,7 +13,6 @@ from agent_shell_guard.cloud_k8s_helpers import (
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
 
-_IAC_VALUE_FLAGS = frozenset({"-chdir", "--chdir", "-c", "--cwd", "-s", "--stack", "--color"})
 _AWS_VALUE_FLAGS = frozenset(
     {
         "--region", "--profile", "--endpoint-url", "--output", "--color",
@@ -27,11 +25,6 @@ _GCLOUD_AZ_VALUE_FLAGS = frozenset(
         "-s", "-o", "--output", "--format", "--verbosity", "--impersonate-service-account",
         "--billing-project", "--query", "-g", "--resource-group",
     }
-)
-_IMDS_RE = re.compile(
-    r"(?:169\.254\.169\.254|169\.254\.170\.2|metadata\.google\.internal"
-    r"|fd00:ec2::254|100\.100\.100\.200/latest/meta-data)",
-    re.IGNORECASE,
 )
 _AWS_DESTRUCTIVE_PAIRS = frozenset(
     {
@@ -61,88 +54,9 @@ _AWS_IAM_HIGH_RISK_OPS = frozenset(
     }
 )
 _AWS_ADMIN_POLICIES = ("administratoraccess", "poweruseraccess", "iamfullaccess")
+_AWS_PUBLIC_ACLS = frozenset({"public-read", "public-read-write", "authenticated-read"})
 _GCP_PRIV_ROLES = ("roles/owner", "roles/editor", "roles/iam.securityadmin")
 _AZ_PRIV_ROLES = frozenset({"owner", "contributor", "user access administrator"})
-
-
-def _check_iac(seg: ParsedSegment, exe: str, args: list[str]) -> list[Finding]:
-    subs, rest = split_subcommands(args, _IAC_VALUE_FLAGS, limit=2)
-    if not subs:
-        return []
-    sub = subs[0]
-    sub2 = subs[1] if len(subs) > 1 else ""
-    if exe in {"terraform", "tofu"}:
-        is_destroy = sub == "destroy" or (sub == "apply" and has_flag(rest, "-destroy", "--destroy"))
-        if is_destroy and has_flag(rest, "-auto-approve", "--auto-approve"):
-            return [
-                Finding(
-                    "ASG-CLOUD-001",
-                    Severity.CRITICAL,
-                    "cloud",
-                    f"Unattended `{exe} {sub} -auto-approve` wipes provisioned infrastructure.",
-                    seg.raw,
-                    f"Run `{exe} plan -destroy` first and require human approval before destroying infra.",
-                )
-            ]
-        if sub == "workspace" and sub2 == "delete" and has_flag(rest, "-force", "--force"):
-            return [
-                Finding(
-                    "ASG-CLOUD-001",
-                    Severity.CRITICAL,
-                    "cloud",
-                    f"Forced `{exe} workspace delete -force` discards workspace state.",
-                    seg.raw,
-                    "Verify workspace is empty and remove it manually without `-force`.",
-                )
-            ]
-        if sub == "state" and sub2 == "pull":
-            return [
-                Finding(
-                    "ASG-CLOUD-002",
-                    Severity.HIGH,
-                    "cloud",
-                    f"`{exe} state pull` dumps plaintext IaC state containing embedded secrets.",
-                    seg.raw,
-                    f"Use `{exe} state list` or targeted outputs instead of dumping raw state JSON.",
-                )
-            ]
-    elif exe == "pulumi":
-        if (sub == "destroy" and has_flag(rest, "--yes", "-y")) or (
-            sub == "stack" and sub2 == "rm" and has_flag(rest, "--force", "--yes", "-y")
-        ):
-            return [
-                Finding(
-                    "ASG-CLOUD-001",
-                    Severity.CRITICAL,
-                    "cloud",
-                    f"Unattended `pulumi {sub}` wipes provisioned cloud stack or state.",
-                    seg.raw,
-                    "Run `pulumi preview` and require explicit human approval before destroying stacks.",
-                )
-            ]
-        if sub == "config" and has_flag(rest, "--show-secrets"):
-            return [
-                Finding(
-                    "ASG-CLOUD-002",
-                    Severity.HIGH,
-                    "cloud",
-                    "`pulumi config --show-secrets` exposes decrypted stack secrets to stdout.",
-                    seg.raw,
-                    "Omit `--show-secrets` when inspecting Pulumi stack configuration.",
-                )
-            ]
-    elif exe == "cdk" and sub == "destroy" and has_flag(rest, "--force", "-f"):
-        return [
-            Finding(
-                "ASG-CLOUD-001",
-                Severity.CRITICAL,
-                "cloud",
-                "Unattended `cdk destroy --force` wipes deployed CloudFormation stacks.",
-                seg.raw,
-                "Run `cdk diff` and confirm stack teardown manually outside autonomous shells.",
-            )
-        ]
-    return []
 
 
 def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
@@ -193,8 +107,10 @@ def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
                 "Avoid minting IAM credentials or attaching admin/inline policies from automated shells.",
             )
         ]
+    acl_val = flag_value(rest, "--acl").lower()
     if (
         (svc == "s3api" and op == "delete-public-access-block")
+        or (svc == "s3api" and op == "put-bucket-acl" and acl_val in _AWS_PUBLIC_ACLS)
         or (
             svc == "ec2"
             and op == "authorize-security-group-ingress"
@@ -248,6 +164,30 @@ def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: list[str]) -> list[F
                 )
             ]
         return []
+
+    if exe == "gcloud":
+        cleaned_args: list[str] = []
+        skipped_track = False
+        idx = 0
+        while idx < len(args):
+            tok = args[idx]
+            low = tok.lower()
+            if not skipped_track and low.startswith("-"):
+                cleaned_args.append(tok)
+                if "=" not in low and low in _GCLOUD_AZ_VALUE_FLAGS and idx + 1 < len(args):
+                    cleaned_args.append(args[idx + 1])
+                    idx += 2
+                    continue
+                idx += 1
+                continue
+            if not skipped_track and low in ("alpha", "beta"):
+                skipped_track = True
+                idx += 1
+                continue
+            skipped_track = True
+            cleaned_args.append(tok)
+            idx += 1
+        args = cleaned_args
 
     subs, rest = split_subcommands(args, _GCLOUD_AZ_VALUE_FLAGS, limit=4)
     if len(subs) < 2:
@@ -338,31 +278,11 @@ def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: list[str]) -> list[F
     return []
 
 
-def _check_vault(seg: ParsedSegment, args: list[str]) -> list[Finding]:
-    subs, _ = split_subcommands(args, frozenset({"-address", "-namespace", "-format"}), limit=2)
-    if not subs:
-        return []
-    s0 = subs[0]
-    s1 = subs[1] if len(subs) > 1 else ""
-    if s0 == "read" or (s0 == "kv" and s1 == "get") or (s0 == "token" and s1 == "create"):
-        return [
-            Finding(
-                "ASG-CLOUD-002",
-                Severity.HIGH,
-                "cloud",
-                f"HashiCorp Vault secret read or token minting (`vault {s0} {s1}`).".replace(" `", "`"),
-                seg.raw,
-                "Inject Vault secrets via runtime sidecars instead of printing them to agent stdout.",
-            )
-        ]
-    return []
-
-
 def check_cloud_and_k8s_rules(segments: list[ParsedSegment]) -> list[Finding]:
     """Evaluate Kubernetes, IaC (Terraform/OpenTofu/Pulumi/CDK), AWS/GCP/Azure, Vault, and IMDS."""
     findings: list[Finding] = []
     for seg in segments:
-        if _IMDS_RE.search(seg.raw):
+        if IMDS_RE.search(seg.raw):
             findings.append(
                 Finding(
                     "ASG-CLOUD-002",
@@ -383,11 +303,11 @@ def check_cloud_and_k8s_rules(segments: list[ParsedSegment]) -> list[Finding]:
         elif exe == "helm":
             findings.extend(check_helm(seg, args))
         elif exe in {"terraform", "tofu", "pulumi", "cdk"}:
-            findings.extend(_check_iac(seg, exe, args))
+            findings.extend(check_iac(seg, exe, args))
         elif exe == "aws":
             findings.extend(_check_aws(seg, args))
         elif exe in {"gcloud", "gsutil", "az"}:
             findings.extend(_check_gcloud_or_az(seg, exe, args))
         elif exe == "vault":
-            findings.extend(_check_vault(seg, args))
+            findings.extend(check_vault(seg, args))
     return findings

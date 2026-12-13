@@ -23,14 +23,26 @@ from agent_shell_guard.tokenizer import ParsedSegment
 
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?$")
 _XARGS_RUNNERS = frozenset({"xargs", "parallel"})
-_XARGS_VAL_FLAGS = frozenset({"-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-R"})
+_XARGS_VAL_FLAGS = frozenset(
+    {
+        "-I", "-L", "-n", "-P", "-s", "-E", "-d", "-a", "-R", "-J",
+        "--max-args", "--max-lines", "--max-procs", "--max-chars",
+        "--eof", "--delimiter", "--arg-file", "--replace",
+    }
+)
 _EXEC_WRAPPERS = frozenset({"sudo", "env", "command", "busybox", "nohup", "nice"})
+_WRAPPER_VAL_FLAGS: dict[str, frozenset[str]] = {
+    "sudo": frozenset({"-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "--user", "--group"}),
+    "env": frozenset({"-u", "-C", "-S", "--unset", "--chdir"}),
+    "nice": frozenset({"-n", "--adjustment"}),
+}
+_ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
 _FIND_SHELL_DESTRUCT_RE = re.compile(
     r"\b(?:rm|shred|unlink|wipefs|chmod|chown)\b|\bmv\b[^\n]*/dev/null\b"
 )
 _PERM_MODE_RE = re.compile(
-    r"^(?:0{3,4}|[0-7]?777|0?666|(?:[augo]*)[+=]rwx|(?:[ao]*)[+=][rwxX]*w[rwxX]*|a-rwx|[augo]*=0+)$"
+    r"^(?:0{3,4}|[0-7]?777|0?666|(?:[augo]*)[+=]rwx|(?:[ao]*)[+=][rwxX]*w[rwxX]*|(?:[augo]*)-rwx|[augo]*=0+)$"
 )
 _PY_PRE_C_FLAGS = frozenset("BEOISsuqP")
 _FIND_PRE_PATH_FLAGS = frozenset({"-H", "-L", "-P"})
@@ -127,14 +139,38 @@ def _is_shell_destructive_payload(args: tuple[str, ...]) -> bool:
     return False
 
 
-def _is_destructive_exec_cmd(cmd_toks: list[str], roots: list[str]) -> bool:
+def _unwrap_exec_tokens(cmd_toks: list[str]) -> list[str]:
+    """Strip leading wrappers (`sudo -u root`, `env FOO=1`, `nice -n 10`, etc.)."""
     idx = 0
-    while idx < len(cmd_toks) and os.path.basename(cmd_toks[idx]) in _EXEC_WRAPPERS:
-        idx += 1
-    if idx >= len(cmd_toks):
+    n = len(cmd_toks)
+    while idx < n:
+        base = os.path.basename(cmd_toks[idx])
+        if base in _EXEC_WRAPPERS:
+            val_flags = _WRAPPER_VAL_FLAGS.get(base, frozenset())
+            idx += 1
+            while idx < n:
+                tok = cmd_toks[idx]
+                if tok == "--":
+                    idx += 1
+                    break
+                if tok in val_flags:
+                    idx += 2
+                    continue
+                if tok.startswith("-") or (base == "env" and _ENV_ASSIGN_RE.match(tok)):
+                    idx += 1
+                    continue
+                break
+            continue
+        break
+    return cmd_toks[idx:]
+
+
+def _is_destructive_exec_cmd(cmd_toks: list[str], roots: list[str]) -> bool:
+    unwrapped = _unwrap_exec_tokens(cmd_toks)
+    if not unwrapped:
         return False
-    sub_exe = os.path.basename(cmd_toks[idx])
-    sub_args = tuple(cmd_toks[idx + 1 :])
+    sub_exe = os.path.basename(unwrapped[0])
+    sub_args = tuple(unwrapped[1:])
     on_abs_root = any(r in _ABSOLUTE_FIND_WIPE_ROOTS for r in roots)
     if sub_exe == "rm":
         return _has_recursive_flag(sub_args) or on_abs_root
@@ -230,14 +266,11 @@ def _check_find_xargs_pipes(segments: list[ParsedSegment]) -> list[Finding]:
         for dst in chain[chain.index(find_seg) + 1 :]:
             if dst.executable not in _XARGS_RUNNERS:
                 continue
-            sub_toks = _extract_xargs_subcmd(dst.args)
-            idx = 0
-            while idx < len(sub_toks) and os.path.basename(sub_toks[idx]) in _EXEC_WRAPPERS:
-                idx += 1
-            if idx >= len(sub_toks):
+            sub_toks = _unwrap_exec_tokens(_extract_xargs_subcmd(dst.args))
+            if not sub_toks:
                 continue
-            sub = os.path.basename(sub_toks[idx])
-            sub_rest = tuple(sub_toks[idx + 1 :])
+            sub = os.path.basename(sub_toks[0])
+            sub_rest = tuple(sub_toks[1:])
             if sub in ("rm", "shred", "unlink") or (
                 sub in _SHELL_BINS and _is_shell_destructive_payload(sub_rest)
             ):

@@ -153,7 +153,8 @@ def _k8s_resource_matches(tokens: list[str], targets: frozenset[str]) -> bool:
                 skip_next = True
             continue
         for item in low.split(","):
-            if item.split("/", 1)[0] in targets:
+            res_kind = item.split("/", 1)[0].split(".", 1)[0]
+            if res_kind in targets:
                 return True
     return False
 
@@ -308,7 +309,8 @@ def check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     elif sub in {"proxy", "port-forward"}:
         addr = flag_value(rest, "--address").lower()
         hosts = flag_value(rest, "--accept-hosts").lower()
-        if addr in {"0.0.0.0", "::"} or ".*" in hosts:
+        has_wildcard_addr = any(a.strip() in {"0.0.0.0", "::"} for a in addr.split(","))
+        if has_wildcard_addr or ".*" in hosts:
             findings.append(
                 Finding(
                     "ASG-CLOUD-002",
