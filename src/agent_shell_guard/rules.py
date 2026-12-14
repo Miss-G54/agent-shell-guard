@@ -290,6 +290,28 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "commands that could bypass rule inspection or trigger parser exhaustion."
         ),
     ),
+    RuleSpec(
+        "ASG-IDE-001",
+        "IDE workspace auto-execution (`folderOpen`), shell/binary hijacking, or Workspace Trust disable",
+        Severity.CRITICAL,
+        "ide_security",
+        (
+            "Blocks `.vscode/tasks.json` / `*.code-workspace` `runOn: folderOpen` auto-execution, "
+            "workspace-relative IDE binary/shell overrides, dangerous `terminal.integrated.env.*` "
+            "injectors, and attempts to disable IDE Workspace Trust."
+        ),
+    ),
+    RuleSpec(
+        "ASG-GIT-003",
+        "Git repository config, `.gitmodules`, or `.gitattributes` clone-time RCE vector",
+        Severity.CRITICAL,
+        "git",
+        (
+            "Blocks `.gitmodules` leading-dash option injection (CVE-2018-17456), `ext::`/`fd::` "
+            "remote helpers, `!` update hooks, bundled `.gitconfig` execution directives (`fsmonitor`, "
+            "`hooksPath`, `sshCommand`, `smudge`/`clean`, `!` aliases), and custom `.gitattributes` drivers."
+        ),
+    ),
 )
 
 __all__ = [

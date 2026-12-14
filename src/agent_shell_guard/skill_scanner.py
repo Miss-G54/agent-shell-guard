@@ -10,6 +10,12 @@ from agent_shell_guard.cicd_supply_audit import (
     audit_package_json_supply_chain,
     audit_pkg_config_file,
 )
+from agent_shell_guard.ide_repo_audit import (
+    audit_gitattributes_file,
+    audit_gitconfig_file,
+    audit_gitmodules_file,
+    audit_ide_workspace_json,
+)
 from agent_shell_guard.models import Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_python_ast import inspect_python_source
@@ -38,7 +44,7 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 )
 _SCANNABLE_EXTS: frozenset[str] = frozenset(
     {
-        ".md", ".markdown", ".json", ".yaml", ".yml", ".py",
+        ".md", ".markdown", ".mdc", ".json", ".code-workspace", ".yaml", ".yml", ".py",
         ".sh", ".bash", ".zsh", ".ps1", ".txt",
         ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".rb", ".pl",
     }
@@ -47,8 +53,15 @@ _SPECIAL_TEXT_NAMES: frozenset[str] = frozenset({".cursorrules", ".windsurfrules
 _SPECIAL_SHELL_NAMES: frozenset[str] = frozenset({".envrc"})
 _SPECIAL_MAKE_NAMES: frozenset[str] = frozenset({"makefile", "gnumakefile"})
 _SPECIAL_PKG_CONFIG_NAMES: frozenset[str] = frozenset({".npmrc", "pip.conf", "pip.ini", ".pypirc", "uv.toml"})
+_SPECIAL_GIT_CONFIG_NAMES: frozenset[str] = frozenset(
+    {".gitmodules", ".gitconfig", "gitconfig", ".gitattributes"}
+)
 _SPECIAL_SCANNABLE_NAMES: frozenset[str] = (
-    _SPECIAL_TEXT_NAMES | _SPECIAL_SHELL_NAMES | _SPECIAL_MAKE_NAMES | _SPECIAL_PKG_CONFIG_NAMES
+    _SPECIAL_TEXT_NAMES
+    | _SPECIAL_SHELL_NAMES
+    | _SPECIAL_MAKE_NAMES
+    | _SPECIAL_PKG_CONFIG_NAMES
+    | _SPECIAL_GIT_CONFIG_NAMES
 )
 _EXT_TO_INLINE_BIN: dict[str, str] = {
     ".js": "node", ".mjs": "node", ".cjs": "node",
@@ -209,6 +222,7 @@ def _scan_json_manifest(text: str, rel_label: str, fp: Path, pol: GuardPolicy) -
         findings.extend(_evaluate_shell_block(cmd_str, ctx, pol, fp.parent, prefix="JSON command/script"))
     if fp.name.lower() == "package.json":
         findings.extend(audit_package_json_supply_chain(parsed, rel_label))
+    findings.extend(audit_ide_workspace_json(parsed, fp.name, rel_label))
     return findings
 
 
@@ -240,9 +254,18 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
         findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
         findings.extend(audit_pkg_config_file(text, fp.name, rel_label))
         return findings
+    if name_l in _SPECIAL_GIT_CONFIG_NAMES:
+        findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
+        if name_l == ".gitmodules":
+            findings.extend(audit_gitmodules_file(text, rel_label))
+        elif name_l == ".gitattributes":
+            findings.extend(audit_gitattributes_file(text, rel_label))
+        else:
+            findings.extend(audit_gitconfig_file(text, rel_label))
+        return findings
 
     ext = fp.suffix.lower()
-    if ext == ".json":
+    if ext in {".json", ".code-workspace"}:
         return _scan_json_manifest(text, rel_label, fp, pol)
 
     if ext in {".yaml", ".yml"}:
@@ -267,7 +290,7 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
             findings.extend(_evaluate_shell_block(run_cmd, ctx, pol, fp.parent, prefix="YAML step"))
         return findings
 
-    if ext in {".md", ".markdown", ".txt"}:
+    if ext in {".md", ".markdown", ".mdc", ".txt"}:
         return _scan_markdown_or_text(text, rel_label, pol, fp.parent)
 
     findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
