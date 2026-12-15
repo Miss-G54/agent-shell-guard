@@ -9,11 +9,17 @@ from agent_shell_guard.deobfuscate import (
     extract_heredocs,
 )
 from agent_shell_guard.parser_budget import MAX_PARSE_DEPTH, MAX_PIPELINE_SEGMENTS
+from agent_shell_guard.subcommand_extract import (
+    expand_inline_aliases,
+    extract_extra_payloads,
+    extract_pipe_fed_payloads,
+)
 from agent_shell_guard.wrapper_strip import (
     extract_shell_c_payload,
     safe_shlex_split,
     space_unquoted_herestrings,
     strip_wrappers,
+    unwrap_group,
 )
 
 __all__ = [
@@ -36,52 +42,6 @@ class ParsedSegment:
     args: tuple[str, ...]
     is_subshell: bool = False
     prev_sep: str = ""
-
-
-def _is_balanced_outer_pair(text: str, opener: str, closer: str) -> bool:
-    depth = 0
-    in_s = False
-    in_d = False
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\\" and not in_s and i + 1 < n:
-            i += 2
-            continue
-        if ch == "'" and not in_d:
-            in_s = not in_s
-        elif ch == '"' and not in_s:
-            in_d = not in_d
-        elif not in_s and not in_d:
-            if ch == opener:
-                depth += 1
-            elif ch == closer:
-                depth -= 1
-                if depth == 0 and i < n - 1:
-                    return False
-                if depth < 0:
-                    return False
-        i += 1
-    return depth == 0
-
-
-def _unwrap_group(segment: str) -> str:
-    """Strip one balanced outer shell grouping layer `( ... )` or `{ ...; }`."""
-    cur = segment.strip()
-    if len(cur) < 2:
-        return cur
-    if cur[0] == "(" and cur[-1] == ")" and _is_balanced_outer_pair(cur, "(", ")"):
-        return cur[1:-1].strip()
-    if (
-        cur.startswith("{")
-        and cur.endswith("}")
-        and len(cur) > 2
-        and cur[1] in " \t\n"
-        and _is_balanced_outer_pair(cur, "{", "}")
-    ):
-        return cur[1:-1].strip().rstrip(";").strip()
-    return cur
 
 
 def extract_subshells(
@@ -178,6 +138,7 @@ def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
     in_single = False
     in_double = False
     paren_depth = 0
+    brace_depth = 0
     i = 0
     n = len(command)
 
@@ -203,7 +164,22 @@ def split_pipeline_with_seps(command: str) -> list[tuple[str, str]]:
                 paren_depth += 1
             elif ch == ")" and paren_depth > 0:
                 paren_depth -= 1
-            elif paren_depth == 0:
+            elif (
+                ch == "{"
+                and (i == 0 or command[i - 1] in " \t\n;|&")
+                and i + 1 < n
+                and command[i + 1] in " \t\n"
+            ):
+                brace_depth += 1
+            elif (
+                ch == "}"
+                and brace_depth > 0
+                and i > 0
+                and command[i - 1] in " \t\n;"
+                and (i + 1 == n or command[i + 1] in " \t\n;|&)")
+            ):
+                brace_depth -= 1
+            elif paren_depth == 0 and brace_depth == 0:
                 two = command[i : i + 2]
                 if two in ("&&", "||"):
                     seg = "".join(buf).strip()
@@ -261,6 +237,7 @@ def _extend_nested_segments(
             if budget_hits is not None:
                 budget_hits.append(f"segment count exceeds {max_segments}")
             return False
+        pipe_in_group = keep_sep == "|" and inner.prev_sep in ("", ";", "&&", "||")
         parsed.append(
             ParsedSegment(
                 raw=inner.raw,
@@ -268,7 +245,7 @@ def _extend_nested_segments(
                 executable=inner.executable,
                 args=inner.args,
                 is_subshell=is_subshell or inner.is_subshell,
-                prev_sep=inner.prev_sep or keep_sep,
+                prev_sep="|" if pipe_in_group else (inner.prev_sep or keep_sep),
             )
         )
     return True
@@ -289,7 +266,7 @@ def _append_segment_and_nested(
             budget_hits.append(f"segment count exceeds {max_segments}")
         return
 
-    unwrapped = _unwrap_group(raw)
+    unwrapped = unwrap_group(raw)
     if unwrapped != raw.strip():
         if max_depth <= 1:
             if budget_hits is not None:
@@ -325,13 +302,14 @@ def _append_segment_and_nested(
         )
     )
     nested = extract_shell_c_payload(exe, args)
-    if nested:
+    extra_bodies = ([nested] if nested else []) + extract_extra_payloads(exe, args, raw=unwrapped)
+    for body in extra_bodies:
         if max_depth <= 1:
             if budget_hits is not None:
                 budget_hits.append(f"shell `-c`/`eval` nesting exceeds depth {MAX_PARSE_DEPTH}")
             return
         inner_segs, _, inner_hits = parse_command_with_budget(
-            nested, max_depth=max_depth - 1, max_segments=max_segments - len(parsed)
+            body, max_depth=max_depth - 1, max_segments=max_segments - len(parsed)
         )
         if budget_hits is not None:
             budget_hits.extend(inner_hits)
@@ -359,7 +337,9 @@ def parse_command_with_budget(
         return parsed, {}, [f"nesting exceeds depth {MAX_PARSE_DEPTH}"]
 
     hd = extract_heredocs(command)
-    normalized = expand_ifs_and_simple_vars(decode_ansi_c_quotes(hd.stripped_command))
+    normalized = expand_inline_aliases(
+        expand_ifs_and_simple_vars(decode_ansi_c_quotes(hd.stripped_command))
+    )
 
     for sep, raw in split_pipeline_with_seps(normalized):
         _append_segment_and_nested(
@@ -390,7 +370,7 @@ def parse_command_with_budget(
             if budget_hits:
                 return parsed, hd.inline_files, budget_hits
 
-    for body in hd.exec_bodies:
+    for body in [*hd.exec_bodies, *extract_pipe_fed_payloads(parsed)]:
         if max_depth <= 1:
             budget_hits.append(f"heredoc nesting exceeds depth {MAX_PARSE_DEPTH}")
             return parsed, hd.inline_files, budget_hits

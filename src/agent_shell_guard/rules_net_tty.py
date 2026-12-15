@@ -211,7 +211,10 @@ def check_network_secrets_and_tty(command: str, segments: list[ParsedSegment]) -
     findings = _check_pipe_chains(segments)
     findings.extend(_check_staged_fetch_exec(segments))
     top = [s for s in segments if not s.is_subshell]
-    sub_has_net_client = any(s.is_subshell and s.executable.lower() in NET_CLIENTS for s in segments)
+    sub_has_net_client = any(
+        s.is_subshell and s.executable.lower() in NET_CLIENTS and not targets_only_localhost(s)
+        for s in segments
+    )
     sub_has_decoder = any(s.is_subshell and bool(is_decoder_stage(s)) for s in segments)
     sub_has_secret_src = any(
         s.is_subshell and (is_env_source(s) or reads_sensitive_target(s)) for s in segments

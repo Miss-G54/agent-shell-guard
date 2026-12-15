@@ -50,13 +50,67 @@ _WRAPPER_VAL_OPTS_BY_BIN: dict[str, frozenset[str]] = {
     "rlwrap": frozenset({"-H", "-f", "-p", "-S", "-b", "-D", "-t"}),
     "numactl": frozenset({"-N", "-m", "-i", "-p", "-C", "--cpunodebind", "--membind", "--physcpubind"}),
     "cgexec": frozenset({"-g"}),
+    "busybox": frozenset(),
+    "setpriv": frozenset({
+        "--reuid", "--regid", "--groups", "--inh-caps", "--ambient-caps",
+        "--bounding-set", "--securebits", "--selinux-label", "--apparmor-profile",
+    }),
+    "firejail": frozenset({
+        "--profile", "--net", "--dns", "--private", "--whitelist", "--blacklist",
+        "--read-only", "--env", "--name", "--output", "--rlimit-fsize", "--cpu",
+    }),
+    "catchsegv": frozenset(),
+    "pkexec": frozenset({"--user"}),
 }
 _TIMEOUT_VAL_OPTS = frozenset({"-k", "--kill-after", "-s", "--signal"})
 _SKIP_ONE_POS_WRAPPERS = frozenset({"chroot", "flock", "setarch"})
 _CONTROL_PREFIXES = frozenset({"do", "then", "else", "elif", "!", "{", "}"})
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
-_SHELL_C_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash"})
-_C_FLAG_WRAPPERS = frozenset({"su", "runuser", "script"})
+_SHELL_C_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "rbash", "mksh", "fish", "pdksh"})
+_C_FLAG_WRAPPERS = frozenset({"su", "runuser", "script", "flock"})
+
+
+def is_balanced_outer_pair(text: str, opener: str, closer: str) -> bool:
+    """Return True if outer opener/closer delimiters span the entire trimmed string."""
+    depth = 0
+    in_s = False
+    in_d = False
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and not in_s and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif not in_s and not in_d:
+            if ch == opener:
+                depth += 1
+            elif ch == closer:
+                depth -= 1
+                if (depth == 0 and i < n - 1) or depth < 0:
+                    return False
+        i += 1
+    return depth == 0
+
+
+def unwrap_group(segment: str) -> str:
+    """Strip one `(...)` layer or redundant outer `{ ...; }` grouping layers."""
+    cur = segment.strip()
+    if len(cur) >= 2 and cur[0] == "(" and cur[-1] == ")" and is_balanced_outer_pair(cur, "(", ")"):
+        return cur[1:-1].strip()
+    while (
+        len(cur) > 2
+        and cur.startswith("{")
+        and cur.endswith("}")
+        and cur[1] in " \t\n"
+        and is_balanced_outer_pair(cur, "{", "}")
+    ):
+        cur = cur[1:-1].strip().rstrip(";").strip()
+    return cur
 
 
 def safe_shlex_split(segment: str) -> list[str]:
@@ -101,11 +155,19 @@ def space_unquoted_herestrings(segment: str) -> str:
     return "".join(out)
 
 
+def _is_c_opt(tok: str) -> bool:
+    return (
+        tok in ("-c", "--command")
+        or tok.startswith("--command=")
+        or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:])
+    )
+
+
 def _has_c_flag(tokens: list[str], start: int) -> bool:
     for tok in tokens[start:]:
         if tok == "--":
             return False
-        if tok in ("-c", "--command") or tok.startswith("--command="):
+        if _is_c_opt(tok):
             return True
     return False
 
@@ -133,9 +195,16 @@ def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
                 if opt == "--":
                     next_idx += 1
                     break
-                if base == "env" and (opt in ("-S", "--split-string") or opt.startswith("--split-string=")):
+                if base == "env" and (
+                    opt in ("-S", "--split-string")
+                    or opt.startswith("--split-string=")
+                    or (opt.startswith("-S") and len(opt) > 2)
+                ):
                     if opt.startswith("--split-string="):
                         split_arg = opt.split("=", 1)[1]
+                        tail = work[next_idx + 1 :]
+                    elif opt.startswith("-S") and len(opt) > 2:
+                        split_arg = opt[2:]
                         tail = work[next_idx + 1 :]
                     elif next_idx + 1 < len(work):
                         split_arg = work[next_idx + 1]
@@ -182,10 +251,10 @@ def extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
             tok = args[i]
             if tok == "--":
                 break
-            if tok in ("-c", "--command") and i + 1 < len(args):
-                return args[i + 1]
             if tok.startswith("--command="):
                 return tok.split("=", 1)[1]
+            if _is_c_opt(tok) and i + 1 < len(args):
+                return args[i + 1]
             i += 1
         return None
     if exe == "watch":
@@ -214,6 +283,10 @@ def extract_shell_c_payload(exe: str, args: tuple[str, ...]) -> str | None:
             return tok[3:]
         if tok == "--":
             break
+        if tok.startswith("--command="):
+            return tok.split("=", 1)[1]
+        if tok == "--command":
+            return args[i + 1] if i + 1 < len(args) else None
         if tok == "-c" or (tok.startswith("-") and not tok.startswith("--") and "c" in tok[1:]):
             return args[i + 1] if i + 1 < len(args) else None
         i += 1
