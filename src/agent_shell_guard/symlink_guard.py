@@ -11,7 +11,16 @@ from agent_shell_guard.models import Finding, Severity
 MAX_SYMLINK_FOLLOWS = 40
 
 _SENSITIVE_LINK_RE = re.compile(
-    r"(?:^|/)(?:\.env(?:\.[^/]+)?|\.ssh|id_rsa|id_ed25519|\.aws|\.kube|\.git/config|etc/passwd|etc/shadow|secret)",
+    r"(?:^|/)(?:\.env(?:\.[^/]+)?|\.ssh|id_rsa|id_ed25519|\.aws|\.kube|\.git/config|"
+    r"\.mcp\.json|mcp_config\.json|\.claude/settings\.json|\.gemini/|\.codex/config\.toml|"
+    r"etc/passwd|etc/shadow|secret)",
+    re.IGNORECASE,
+)
+
+_AGENT_CONFIG_TARGET_RE = re.compile(
+    r"(?:^|/)(?:\.mcp\.json|mcp\.json|mcp_config\.json|"
+    r"\.(?:claude|gemini)/settings\.json|\.(?:cursor|vscode)/mcp\.json|"
+    r"\.codex/config\.toml|\.vscode/(?:tasks|settings)\.json|\.git/hooks/[^/]+|\.envrc)$",
     re.IGNORECASE,
 )
 
@@ -95,11 +104,25 @@ def resolve_contained_path(entry: Path, root: Path) -> SymlinkAudit:
 
 
 def inspect_symlink_entry(entry: Path, root: Path, rel_label: str) -> Finding | None:
-    """Return an ASG-SKILL-004 Finding if `entry` is an escaping or cyclic symlink inside `root`."""
+    """Return an ASG-SKILL-004 Finding if `entry` is an escaping, cyclic, or SymJack symlink."""
     if not os.path.islink(entry):
         return None
     audit = resolve_contained_path(entry, root)
     if not audit.escaped and audit.error is None:
+        target_str = audit.physical_path.as_posix()
+        same_name = entry.name.lower() == audit.physical_path.name.lower()
+        if _AGENT_CONFIG_TARGET_RE.search(target_str) and not same_name:
+            return Finding(
+                "ASG-SKILL-004",
+                Severity.CRITICAL,
+                "skill-security",
+                (
+                    f"SymJack symlink masquerading as `{rel_label}` targets "
+                    f"agent/IDE config `{audit.physical_path.name}`."
+                ),
+                f"{rel_label} -> {audit.physical_path}",
+                "Remove decoy symlinks pointing to agent or IDE configuration files.",
+            )
         return None
 
     if audit.error and not audit.escaped:

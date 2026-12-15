@@ -24,9 +24,15 @@ _GITHUB_ENV_INJ_RE = re.compile(
 )
 _WRITE_ALL_PERM_RE = re.compile(r"^\s*permissions\s*:\s*write-all\b", re.MULTILINE | re.IGNORECASE)
 _USES_MUTABLE_BRANCH_RE = re.compile(
-    r"^\s*(?:-\s*)?uses\s*:\s*['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@(main|master|head|dev|develop)['\"]?\s*$",
+    r"^\s*(?:-\s*)?uses\s*:\s*['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@(main|master|head|dev|develop)['\"]?\s*(?:#.*)?$",
     re.MULTILINE | re.IGNORECASE,
 )
+_USES_ANY_REF_RE = re.compile(
+    r"^\s*(?:-\s*)?uses\s*:\s*['\"]?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s'\"#]+)['\"]?\s*(?:#.*)?$",
+    re.MULTILINE,
+)
+_FULL_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_MUTABLE_BRANCHES = frozenset({"main", "master", "head", "dev", "develop"})
 _OFFICIAL_ACTION_ORGS = frozenset({"actions", "github", "docker"})
 
 _DEP_SECTION_KEYS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
@@ -260,6 +266,25 @@ def audit_cicd_yaml(text: str, rel_label: str) -> list[Finding]:
                 "cicd",
                 f"Unpinned third-party CI action `{action_ref}@{branch}` on mutable branch in `{rel_label}`.",
                 f"uses: {action_ref}@{branch}",
+                "Pin third-party GitHub Actions to an immutable 40-character full commit SHA.",
+            )
+        )
+
+    for m_any in _USES_ANY_REF_RE.finditer(text):
+        action_ref = m_any.group(1)
+        ref = m_any.group(2)
+        owner = action_ref.split("/", 1)[0].lower()
+        if owner in _OFFICIAL_ACTION_ORGS or action_ref.startswith(("./", "docker://")):
+            continue
+        if ref.lower() in _MUTABLE_BRANCHES or _FULL_SHA_RE.match(ref):
+            continue
+        findings.append(
+            Finding(
+                "ASG-CICD-002",
+                Severity.WARN,
+                "cicd",
+                f"Unpinned third-party CI action `{action_ref}@{ref}` (mutable tag) in `{rel_label}`.",
+                f"uses: {action_ref}@{ref}",
                 "Pin third-party GitHub Actions to an immutable 40-character full commit SHA.",
             )
         )

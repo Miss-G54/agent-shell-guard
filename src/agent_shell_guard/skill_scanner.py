@@ -16,6 +16,7 @@ from agent_shell_guard.ide_repo_audit import (
     audit_gitmodules_file,
     audit_ide_workspace_json,
 )
+from agent_shell_guard.mcp_poison_audit import audit_mcp_neighborjack, audit_sleeper_gate
 from agent_shell_guard.models import Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_python_ast import inspect_python_source
@@ -222,6 +223,7 @@ def _scan_json_manifest(text: str, rel_label: str, fp: Path, pol: GuardPolicy) -
         findings.extend(_evaluate_shell_block(cmd_str, ctx, pol, fp.parent, prefix="JSON command/script"))
     if fp.name.lower() == "package.json":
         findings.extend(audit_package_json_supply_chain(parsed, rel_label))
+    findings.extend(audit_mcp_neighborjack(parsed, rel_label))
     findings.extend(audit_ide_workspace_json(parsed, fp.name, rel_label))
     return findings
 
@@ -296,12 +298,14 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
     findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
     if ext == ".py":
         findings.extend(_wrap_python_findings(text, rel_label, rel_label, pol, embedded=False))
+        findings.extend(audit_sleeper_gate(text, rel_label))
     elif ext in {".sh", ".bash", ".zsh", ".ps1"}:
         findings.extend(_evaluate_shell_block(text, rel_label, pol, fp.parent))
     elif ext in _EXT_TO_INLINE_BIN:
         findings.extend(
             _wrap_inline_findings(_EXT_TO_INLINE_BIN[ext], text, rel_label, pol, f"Script `{ext}`")
         )
+        findings.extend(audit_sleeper_gate(text, rel_label))
     elif not ext:
         kind = detect_shebang_kind(text)
         if kind == "shell":
