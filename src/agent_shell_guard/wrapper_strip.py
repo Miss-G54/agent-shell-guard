@@ -31,8 +31,32 @@ _WRAPPER_VAL_OPTS_BY_BIN: dict[str, frozenset[str]] = {
     }),
     "prlimit": frozenset({"-p", "--pid", "-o", "--output"}),
     "chroot": frozenset({"--userspec", "--groups"}),
-    "taskset": frozenset({"-p", "--pid"}),
+    "taskset": frozenset({"-p", "--pid", "-c", "--cpu-list"}),
     "chrt": frozenset({"-p", "--pid"}),
+    "bwrap": frozenset({
+        "--proc", "--dev", "--tmpfs", "--mqueue", "--dir", "--remount-ro",
+        "--chdir", "--unsetenv", "--lock-file", "--sync-fd", "--uid", "--gid",
+        "--hostname", "--cap-add", "--cap-drop", "--perms", "--size",
+        "--seccomp", "--add-seccomp-fd", "--exec-label", "--file-label",
+        "--block-fd", "--userns-block-fd", "--info-fd", "--json-status-fd", "--args",
+    }),
+    "proot": frozenset({
+        "-r", "--rootfs", "-b", "--bind", "-m", "--mount", "-q", "--qemu",
+        "-w", "--pwd", "--cwd", "-k", "--kernel-release", "-i", "--change-id",
+        "-v", "--verbose",
+    }),
+    "aa-exec": frozenset({"-p", "--profile", "-n", "--namespace", "-f", "--file"}),
+    "runcon": frozenset({"-t", "--type", "-u", "--user", "-r", "--role", "-l", "--range"}),
+    "fakeroot": frozenset({"-l", "--lib", "-f", "--faked", "-s", "-i", "-b"}),
+    "eatmydata": frozenset(),
+    "unbuffer": frozenset(),
+    "chronic": frozenset(),
+    "faketime": frozenset({"-f"}),
+    "proxychains": frozenset({"-f"}),
+    "proxychains4": frozenset({"-f"}),
+    "torsocks": frozenset({"-u", "--user", "-p", "--pass", "-a", "--address", "-P", "--port"}),
+    "tsocks": frozenset(),
+    "sshpass": frozenset({"-p", "-f", "-d", "-P"}),
     "flock": frozenset({"-w", "--timeout", "-E", "--conflict-exit-code"}),
     "caffeinate": frozenset({"-t", "-w"}),
     "time": frozenset({"-f", "--format", "-o", "--output"}),
@@ -62,8 +86,21 @@ _WRAPPER_VAL_OPTS_BY_BIN: dict[str, frozenset[str]] = {
     "catchsegv": frozenset(),
     "pkexec": frozenset({"--user"}),
 }
+_WRAPPER_TWO_VAL_OPTS_BY_BIN: dict[str, frozenset[str]] = {
+    "bwrap": frozenset({
+        "--bind", "--bind-try", "--dev-bind", "--dev-bind-try",
+        "--ro-bind", "--ro-bind-try", "--bind-data", "--ro-bind-data",
+        "--file", "--symlink", "--setenv", "--chmod",
+    }),
+}
 _TIMEOUT_VAL_OPTS = frozenset({"-k", "--kill-after", "-s", "--signal"})
-_SKIP_ONE_POS_WRAPPERS = frozenset({"chroot", "flock", "setarch"})
+_SKIP_ONE_POS_WRAPPERS = frozenset({"chroot", "flock", "setarch", "chrt", "faketime", "taskset", "runcon"})
+_SKIP_POS_SUPPRESSORS: dict[str, tuple[str, ...]] = {
+    "taskset": ("-c", "--cpu-list", "-p", "--pid"),
+    "chrt": ("-p", "--pid", "-m", "--max"),
+    "runcon": ("-t", "--type", "-u", "--user", "-r", "--role", "-l", "--range"),
+    "faketime": ("-f",),
+}
 _CONTROL_PREFIXES = frozenset({"do", "then", "else", "elif", "!", "{", "}"})
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
 _SHELL_C_BINS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "ash", "rbash", "mksh", "fish", "pdksh"})
@@ -172,6 +209,17 @@ def _has_c_flag(tokens: list[str], start: int) -> bool:
     return False
 
 
+def _matches_suppressor(opt: str, prefixes: tuple[str, ...]) -> bool:
+    for pref in prefixes:
+        if opt == pref:
+            return True
+        if pref.startswith("--") and opt.startswith(pref + "="):
+            return True
+        if len(pref) == 2 and opt.startswith(pref) and len(opt) > 2:
+            return True
+    return False
+
+
 def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
     """Strip leading shell keywords, env assignments, and wrapper binaries with per-wrapper options."""
     work = list(tokens)
@@ -186,6 +234,9 @@ def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
             return base, tuple(work[idx + 1 :])
         if base in _WRAPPER_VAL_OPTS_BY_BIN:
             val_opts = _WRAPPER_VAL_OPTS_BY_BIN[base]
+            two_val_opts = _WRAPPER_TWO_VAL_OPTS_BY_BIN.get(base, frozenset())
+            suppressors = _SKIP_POS_SUPPRESSORS.get(base, ())
+            suppress_pos_skip = False
             next_idx = idx + 1
             expanded_split = False
             while next_idx < len(work) and (
@@ -195,6 +246,8 @@ def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
                 if opt == "--":
                     next_idx += 1
                     break
+                if suppressors and _matches_suppressor(opt, suppressors):
+                    suppress_pos_skip = True
                 if base == "env" and (
                     opt in ("-S", "--split-string")
                     or opt.startswith("--split-string=")
@@ -215,10 +268,15 @@ def strip_wrappers(tokens: list[str]) -> tuple[str, tuple[str, ...]]:
                     idx = 0
                     expanded_split = True
                     break
-                next_idx += 2 if opt in val_opts else 1
+                if opt in two_val_opts:
+                    next_idx += 3
+                elif opt in val_opts:
+                    next_idx += 2
+                else:
+                    next_idx += 1
             if expanded_split:
                 continue
-            if base in _SKIP_ONE_POS_WRAPPERS and next_idx < len(work):
+            if base in _SKIP_ONE_POS_WRAPPERS and not suppress_pos_skip and next_idx < len(work):
                 next_idx += 1
             if next_idx >= len(work):
                 return base, tuple(work[idx + 1 :])
