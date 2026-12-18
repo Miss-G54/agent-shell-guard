@@ -20,6 +20,7 @@ from agent_shell_guard.engine import (
 from agent_shell_guard.explain import explain_command, format_explain_text
 from agent_shell_guard.mcp_tools_audit import scan_mcp_file
 from agent_shell_guard.models import Decision, GuardPolicy, GuardResult
+from agent_shell_guard.repo_scanner import REPO_SURFACES, scan_repo
 from agent_shell_guard.rules import BUILTIN_RULES
 from agent_shell_guard.shim import render_shim, write_shim
 from agent_shell_guard.skill_scanner import scan_skill_path
@@ -146,6 +147,32 @@ def _build_parser() -> argparse.ArgumentParser:
     p_mcp.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
     p_mcp.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON result.")
     p_mcp.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report.")
+
+    p_repo = sub.add_parser(
+        "scan-repo",
+        help="Scan a repository across CI/CD, Docker Compose, AI agent/IDE/MCP, Git, and supply-chain.",
+    )
+    p_repo.add_argument("target", nargs="?", default=".", help="Repository directory to scan (default: '.').")
+    p_repo.add_argument(
+        "--only",
+        help=f"Comma-separated surfaces to scan ({', '.join(REPO_SURFACES)}).",
+    )
+    p_repo.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Glob pattern to exclude (repeatable, e.g. --exclude 'examples/**').",
+    )
+    p_repo.add_argument(
+        "--max-files",
+        type=int,
+        default=1000,
+        help="Maximum matching config files to scan (default: 1000).",
+    )
+    p_repo.add_argument("--policy", help=_POLICY_HELP)
+    p_repo.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_repo.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
+    p_repo.add_argument("--sarif", action="store_true", help="Emit per-file SARIF 2.1.0 report.")
     return parser
 
 
@@ -346,5 +373,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"[{res.decision.value.upper()}] {res.summary_reason()}")
         return 1 if res.blocked else 0
+
+    if args.command == "scan-repo":
+        surfaces = [s.strip() for s in args.only.split(",")] if args.only else None
+        try:
+            repo_res = scan_repo(
+                args.target,
+                policy=policy,
+                surfaces=surfaces,
+                excludes=args.exclude,
+                max_files=args.max_files,
+            )
+        except (OSError, ValueError) as exc:
+            sys.stderr.write(f"agent-shell-guard: scan-repo error: {exc}\n")
+            return 2
+        if args.sarif:
+            print(json.dumps(repo_res.to_sarif(__version__), indent=2))
+        elif args.as_json:
+            print(json.dumps(repo_res.to_dict(), indent=2))
+        else:
+            print(f"[{repo_res.decision.value.upper()}] {repo_res.summary_reason()}")
+        return 1 if repo_res.blocked else 0
 
     return 2

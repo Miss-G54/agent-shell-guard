@@ -10,8 +10,9 @@ from agent_shell_guard import __version__, evaluate_command, scan_skill_path
 from agent_shell_guard.cli import main as cli_main
 
 
-def test_version_is_0180() -> None:
-    assert __version__ == "0.18.0"
+def test_version_is_at_least_0180() -> None:
+    parts = tuple(int(p) for p in __version__.split(".")[:3])
+    assert parts >= (0, 18, 0)
 
 
 def test_cve_2025_53773_auto_approve_flag_tampering(tmp_path: Path) -> None:

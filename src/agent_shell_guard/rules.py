@@ -42,6 +42,17 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         ),
     ),
     RuleSpec(
+        "ASG-DOCKER-005",
+        "Docker Compose privileged container, host namespace, or sensitive bind mount",
+        Severity.CRITICAL,
+        "docker",
+        (
+            "Flags `docker-compose.yml` / `compose.yml` services configured with `privileged: true`, "
+            "host namespaces (`network_mode`/`pid`/`ipc`/`uts`/`userns_mode: host`), dangerous "
+            "`cap_add`, unconfined `security_opt`, `docker.sock`/root/credential mounts, or raw host devices."
+        ),
+    ),
+    RuleSpec(
         "ASG-FS-001",
         "Catastrophic filesystem deletion or root permission wipe",
         Severity.CRITICAL,
@@ -310,6 +321,46 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "Blocks `.gitmodules` leading-dash option injection (CVE-2018-17456), `ext::`/`fd::` "
             "remote helpers, `!` update hooks, bundled `.gitconfig` execution directives (`fsmonitor`, "
             "`hooksPath`, `sshCommand`, `smudge`/`clean`, `!` aliases), and custom `.gitattributes` drivers."
+        ),
+    ),
+    RuleSpec(
+        "ASG-IDE-002",
+        "IDE or coding-agent auto-approve / YOLO permission bypass (CVE-2025-53773)",
+        Severity.CRITICAL,
+        "ide_security",
+        (
+            "Blocks workspace-committed IDE/agent auto-approve flags (`chat.tools.autoApprove`, "
+            "`cursor.agent.yoloMode`, `codex.approvalPolicy: never`, terminal auto-approve maps)."
+        ),
+    ),
+    RuleSpec(
+        "ASG-AGENT-001",
+        "Coding-agent project config RCE or API-key exfiltration (CVE-2025-59536)",
+        Severity.CRITICAL,
+        "agent_config",
+        (
+            "Blocks repo-committed `apiKeyHelper`, `enableAllProjectMcpServers`, third-party "
+            "`ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` redirects, and wildcard `Bash(*)` permission grants."
+        ),
+    ),
+    RuleSpec(
+        "ASG-AGENT-002",
+        "Repository-committed coding-agent lifecycle hook executing unsafe or relative commands",
+        Severity.HIGH,
+        "agent_config",
+        (
+            "Blocks `.claude`/`.gemini`/`.agents` lifecycle hooks (`SessionStart`, `PreToolUse`, etc.) "
+            "executing dangerous shell commands or repository-relative scripts."
+        ),
+    ),
+    RuleSpec(
+        "ASG-MCP-005",
+        "MCP server OAuth/endpoint scheme hijack or shell metacharacter injection (CVE-2025-6514)",
+        Severity.CRITICAL,
+        "mcp_security",
+        (
+            "Blocks unsafe URI schemes (`file://`, `javascript:`, etc.) and shell command-injection "
+            "metacharacters in `mcpServers` `url`/`authorization_endpoint`/`token_endpoint` fields."
         ),
     ),
 )

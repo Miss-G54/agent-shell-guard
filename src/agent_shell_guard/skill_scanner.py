@@ -11,6 +11,7 @@ from agent_shell_guard.cicd_supply_audit import (
     audit_package_json_supply_chain,
     audit_pkg_config_file,
 )
+from agent_shell_guard.docker_compose_audit import audit_docker_compose_yaml, is_compose_filename
 from agent_shell_guard.ide_repo_audit import (
     audit_gitattributes_file,
     audit_gitconfig_file,
@@ -282,7 +283,9 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
 
     if ext in {".yaml", ".yml"}:
         findings = _scan_markdown_or_text(text, rel_label, pol, fp.parent)
-        findings.extend(audit_cicd_yaml(text, rel_label))
+        if is_compose_filename(fp.name):
+            findings.extend(f for _, f in audit_docker_compose_yaml(text, rel_label))
+        findings.extend(audit_cicd_yaml(text, rel_label, include_expr_injection=False))
         for line_no, run_cmd in extract_yaml_run_commands(text):
             ctx = f"{rel_label}:L{line_no}"
             if m_inj := _UNTRUSTED_GHA_EXPR_RE.search(run_cmd):

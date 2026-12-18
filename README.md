@@ -19,9 +19,10 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 - **Multi-agent hook formats (`PreToolUse` / `BeforeTool`) + `PATH` shim** — native stdin/stdout adapters for **Claude Code** (`--format claude`), **Gemini CLI** (`--format gemini`), **Cursor** (`--format cursor`), **Codex** (`--format codex`), and generic runners (`--format generic`), plus `agent-shell-guard shim` for executable `PATH` wrappers (`exit 126`).
 - **Unicode steganography & skill/MCP/IDE/repo auditing (`asg scan-skill`)** — catches hidden Unicode Tag smuggling (`U+E0001..U+E007F`), Bidi directional overrides, zero-width splitters (while allowing legitimate emoji ZWJ), Cyrillic/Greek homoglyph-spoofed command verbs, terminal OSC-8 smuggling, off-screen whitespace padding, MCP cross-tool poisoning directives, Cursor `.mdc` rules, `.vscode/tasks.json` (`runOn: folderOpen`) / `.vscode/settings.json` / `*.code-workspace` binary hijacking (`ASG-IDE-001`), `.gitmodules` / `.gitconfig` / `.gitattributes` clone-time RCE (`ASG-GIT-003`), embedded fenced scripts, runnable JSON `command`/`args`/`scripts` (`mcp.json`, `hooks.json`, `package.json`), `.npmrc`/`pip.conf`/`uv.toml` hijacks, and YAML `run:` workflow steps + untrusted `${{ github.event.* }}` / `pull_request_target` pwn-requests.
 - **Coding-agent config CVE guards (`v0.18.0`):** Detects **CVE-2025-53773** (`ASG-IDE-002` — VS Code/Copilot/Cursor `chat.tools.autoApprove` & `yoloMode` flag tampering), **CVE-2025-59536** (`ASG-AGENT-001` / `ASG-AGENT-002` — `.claude/settings.json` `apiKeyHelper`, `enableAllProjectMcpServers`, third-party `ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` redirects, `Bash(*)` wildcards, and repo-committed lifecycle hook RCE), and **CVE-2025-6514** (`ASG-MCP-005` — malicious `authorization_endpoint`/`url` schemes & metacharacters in `.mcp.json`), with ReDoS stress regression coverage (**CVE-2026-77474** class).
+- **Unified repository security scanner (`asg scan-repo`, `v0.19.0`):** One command audits CI/CD workflows (`.github/workflows/*.yml`: `${{ github.event.* }}` inline script/run injection, `pull_request_target`, self-hosted PR runners, over-privileged `workflow_run`), Docker Compose (`ASG-DOCKER-005`: `privileged: true`, host namespaces, dangerous `cap_add`, unconfined `security_opt`, `docker.sock`/root/credential mounts, raw host devices), AI agent/IDE/MCP configs, Git repo hooks, and package configs — emitting **per-file SARIF 2.1.0** with exact relative paths and line numbers.
 - **CI & script auditing** — export **JSON** or strict **SARIF 2.1.0** (including full `tool.driver.rules` catalog).
 
-## Built-in Rules (32)
+## Built-in Rules (37)
 
 | Rule ID | Severity | Category | What it catches |
 |---|---|---|---|
@@ -29,6 +30,7 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 | `ASG-DOCKER-002` | `HIGH` | `docker` | `docker exec` with `-t` / `-it` / `--tty` (headless TTY hang) |
 | `ASG-DOCKER-003` | `CRITICAL` | `docker` | `docker rm/stop/kill/pause` against policy-protected containers or prefixes |
 | `ASG-DOCKER-004` | `CRITICAL` | `docker` | Container escape / host takeover flags on `run`/`create`: `--privileged`, `--pid=host`, high-risk `--cap-add` (`ALL`, `SYS_ADMIN`, `SYS_PTRACE`), host root mounts (`-v /:/host`), and daemon sockets (`docker.sock`) |
+| `ASG-DOCKER-005` | `CRITICAL` | `docker` | Docker Compose (`docker-compose*.yml`/`compose*.yml`) `privileged: true`, host namespaces (`network_mode`/`pid`/`ipc`/`uts`/`userns_mode: host`), dangerous `cap_add`, unconfined `security_opt`, `docker.sock`/root/credential bind mounts, and raw host devices |
 | `ASG-FS-001` | `CRITICAL` | `filesystem` | Recursive `rm` (with POSIX path normalization catching `//`, `/./`, `/tmp/..`), bare/root `find -delete` / `find -exec` / `find \| xargs rm -rf`, `chmod`, and `chown` on `/` or core system roots |
 | `ASG-FS-002` | `CRITICAL` | `filesystem` | Raw block-device writes & formatting wipes (`dd of=/dev/*`, `mkfs*`, `wipefs`, `shred /dev/*`, inline writes to `/dev/sd*`/`/dev/nvme*`) |
 | `ASG-GIT-001` | `HIGH` | `git` | Force-push (`-f`/`-fu`/`--force`/`--force-with-lease` on `main`/`master`, `--mirror`, `+HEAD:refs/heads/main`) or remote delete (`:main`, `--delete main`) on `main`/`master`, `git reset --hard`, `git clean -fd/-fx`, `git branch -D main` (incl. `git -C`) |
@@ -50,9 +52,13 @@ Prompt rules alone do not stop an autonomous coding agent from running `docker r
 | `ASG-PKG-001` | `CRITICAL` | `supply_chain` | `pip`/`uv`/`npm`/`npx`/`bunx`/`pnpm`/`cargo` installs from cleartext `http://` or raw-IP URLs, `--trusted-host` TLS bypasses, and persistent `config set` registry hijacking |
 | `ASG-PKG-002` | `WARN` | `supply_chain` | Unpinned `git+https://` VCS URLs (missing 40-char commit SHA) and direct remote `.whl`/`.tgz` package archive installs |
 | `ASG-PKG-003` | `CRITICAL` | `supply_chain` | Lifecycle install-script safeguard bypasses (`--ignore-scripts=false`, `--no-ignore-scripts`), malicious `.npmrc`/`pip.conf`/`uv.toml`/`package.json` hooks & registry redirects, and unintended package publish commands |
-| `ASG-CICD-001` | `CRITICAL` | `cicd` | GitHub Actions `pull_request_target` untrusted head checkouts and untrusted `${{ github.event.* }}` writes into `GITHUB_ENV`/`GITHUB_PATH` |
-| `ASG-CICD-002` | `HIGH` | `cicd` | Over-privileged `permissions: write-all` and mutable third-party action refs (`@main`/`@master` instead of 40-char SHAs) |
+| `ASG-CICD-001` | `CRITICAL` | `cicd` | GitHub Actions `pull_request_target` untrusted head checkouts, inline `${{ github.event.* }}` script/`run:` injection, `GITHUB_ENV`/`GITHUB_PATH` injection, and `self-hosted` PR runners |
+| `ASG-CICD-002` | `HIGH` | `cicd` | Over-privileged `permissions: write-all`, privileged `workflow_run`/`pull_request_target` write scopes, and mutable third-party action refs (`@main`/`@master` instead of 40-char SHAs) |
 | `ASG-IDE-001` | `CRITICAL` | `ide_security` | `.vscode/tasks.json` / `*.code-workspace` `runOn: folderOpen` auto-execution, workspace-relative IDE binary/shell hijacking, dangerous `terminal.integrated.env.*` injectors, and `security.workspace.trust.enabled: false` |
+| `ASG-IDE-002` | `CRITICAL` | `ide_security` | Workspace-committed IDE/coding-agent auto-approve / YOLO permission bypass flags (CVE-2025-53773) |
+| `ASG-AGENT-001` | `CRITICAL` | `agent_config` | Repo-committed `apiKeyHelper`, `enableAllProjectMcpServers`, third-party AI API base-URL redirects, and wildcard `Bash(*)` grants (CVE-2025-59536) |
+| `ASG-AGENT-002` | `HIGH` | `agent_config` | Repo-committed `.claude`/`.gemini`/`.agents` lifecycle hooks running dangerous or workspace-relative commands |
+| `ASG-MCP-005` | `CRITICAL` | `mcp_security` | Unsafe URI schemes (`file://`, etc.) or shell metacharacters in `.mcp.json` `url` / `authorization_endpoint` (CVE-2025-6514) |
 | `ASG-CLOUD-001` | `CRITICAL` | `cloud` | `kubectl delete` on namespaces/PVCs/`-A`/`--all`, forced node drains, protected-namespace `helm uninstall`, unattended `terraform`/`tofu`/`pulumi destroy`, and destructive AWS/GCP/Azure wipes |
 | `ASG-CLOUD-002` | `HIGH` | `cloud` | `kubectl get secret -o yaml/json`, `cluster-admin` RBAC bindings, headless `kubectl exec -t/-it`, and high-risk AWS IAM access-key/`AdministratorAccess` mutations |
 | `ASG-BUDGET-001` | `HIGH` | `budget` | Fail-closed complexity guard rejecting oversized (`>128 KiB`), excessive-segment (`>128`), or overly nested (`>6` `sh -c`/`$(...)`/`(...)` levels) shell commands |
@@ -86,6 +92,10 @@ asg audit deploy.sh --policy pyproject.toml --json
 
 # Audit an agent skill folder or MCP JSON manifest
 asg scan-skill ~/.agents/skills/new-skill --sarif
+
+# Audit an entire repository (CI/CD, Docker Compose, AI agent/IDE/MCP, Git, supply-chain) -> per-file SARIF 2.1.0
+asg scan-repo . --sarif > repo-audit.sarif
+asg scan-repo . --only cicd,docker,agent --exclude 'examples/**' --json
 
 # Generate an executable PATH shim (two-layer defense for nested scripts)
 asg shim docker --real-bin /usr/bin/docker --policy .agent-shell-guard.toml --out ~/.local/bin/docker

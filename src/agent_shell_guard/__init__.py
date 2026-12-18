@@ -15,17 +15,21 @@ from agent_shell_guard.mcp_tools_audit import (
     scan_mcp_tools,
 )
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
+from agent_shell_guard.repo_scanner import REPO_SURFACES, RepoFinding, RepoScanResult, scan_repo
 from agent_shell_guard.shim import render_shim, write_shim
 from agent_shell_guard.skill_scanner import scan_skill_path
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.18.0"
+__version__ = "0.19.0"
 __all__ = [
+    "REPO_SURFACES",
     "Decision",
     "ExplainTrace",
     "Finding",
     "GuardPolicy",
     "GuardResult",
+    "RepoFinding",
+    "RepoScanResult",
     "Severity",
     "__version__",
     "build_mcp_lockfile",
@@ -40,6 +44,7 @@ __all__ = [
     "render_shim",
     "scan_mcp_file",
     "scan_mcp_tools",
+    "scan_repo",
     "scan_skill_path",
     "write_shim",
 ]
