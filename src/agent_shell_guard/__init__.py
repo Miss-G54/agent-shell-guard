@@ -8,12 +8,18 @@ from agent_shell_guard.engine import (
     load_policy,
 )
 from agent_shell_guard.explain import ExplainTrace, explain_command, format_explain_text
+from agent_shell_guard.mcp_tools_audit import (
+    build_mcp_lockfile,
+    canonical_tool_digest,
+    scan_mcp_file,
+    scan_mcp_tools,
+)
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.shim import render_shim, write_shim
 from agent_shell_guard.skill_scanner import scan_skill_path
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.16.1"
+__version__ = "0.17.0"
 __all__ = [
     "Decision",
     "ExplainTrace",
@@ -22,6 +28,8 @@ __all__ = [
     "GuardResult",
     "Severity",
     "__version__",
+    "build_mcp_lockfile",
+    "canonical_tool_digest",
     "discover_policy_path",
     "evaluate_command",
     "evaluate_hook_payload",
@@ -30,6 +38,8 @@ __all__ = [
     "inspect_and_normalize_command",
     "load_policy",
     "render_shim",
+    "scan_mcp_file",
+    "scan_mcp_tools",
     "scan_skill_path",
     "write_shim",
 ]

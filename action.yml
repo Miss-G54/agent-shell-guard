@@ -1,0 +1,57 @@
+name: "Agent Shell Guard"
+description: "Deterministic zero-dependency security gate for AI agent shell scripts, skills, and MCP tool manifests (SARIF 2.1.0)."
+branding:
+  icon: "shield"
+  color: "green"
+inputs:
+  mode:
+    description: "Command mode: check | audit | scan-skill | scan-mcp"
+    required: false
+    default: "scan-skill"
+  target:
+    description: "Target path or command string"
+    required: true
+  policy:
+    description: "Optional policy file path or 'auto'"
+    required: false
+    default: ""
+  lock:
+    description: "Optional MCP lockfile path (used with mode: scan-mcp)"
+    required: false
+    default: ""
+  strict:
+    description: "Treat WARN findings as DENY"
+    required: false
+    default: "false"
+  sarif-output:
+    description: "Optional path to write SARIF 2.1.0 output"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Run agent-shell-guard
+      shell: bash
+      env:
+        ASG_MODE: ${{ inputs.mode }}
+        ASG_TARGET: ${{ inputs.target }}
+        ASG_POLICY: ${{ inputs.policy }}
+        ASG_LOCK: ${{ inputs.lock }}
+        ASG_STRICT: ${{ inputs.strict }}
+        ASG_SARIF_OUT: ${{ inputs.sarif-output }}
+      run: |
+        python3 -m pip install --quiet "${{ github.action_path }}"
+        ARGS=("$ASG_MODE" "$ASG_TARGET")
+        if [ -n "$ASG_POLICY" ]; then ARGS+=(--policy "$ASG_POLICY"); fi
+        if [ "$ASG_MODE" = "scan-mcp" ] && [ -n "$ASG_LOCK" ]; then ARGS+=(--lock "$ASG_LOCK"); fi
+        if [ "$ASG_STRICT" = "true" ]; then ARGS+=(--strict); fi
+        if [ -n "$ASG_SARIF_OUT" ]; then
+          ARGS+=(--sarif)
+          set +e
+          agent-shell-guard "${ARGS[@]}" > "$ASG_SARIF_OUT"
+          RC=$?
+          set -e
+          exit "$RC"
+        else
+          agent-shell-guard "${ARGS[@]}"
+        fi
