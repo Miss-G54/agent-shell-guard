@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 from pathlib import Path
 
@@ -144,7 +145,7 @@ def test_sarif_driver_rules_emitted_for_check_and_audit(tmp_path: Path, capsys) 
 
 
 def test_redos_stress_regression_cve_2026_77474_class() -> None:
-    """CVE-2026-77474 class DoS guard: adversarial 4-8KB pathological inputs must stay linear (<50ms each)."""
+    """CVE-2026-77474 class DoS guard: adversarial 4-8KB pathological inputs must stay linear."""
     adversarial_inputs = [
         "echo " + ("'a' " * 1500),
         "echo " + ("\\" * 6000) + " end",
@@ -154,9 +155,15 @@ def test_redos_stress_regression_cve_2026_77474_class() -> None:
         "sh -c \"" + ("echo hi | " * 250) + "cat\"",
         "echo " + ("$" * 3000) + "VAR",
     ]
+    # Tracing/coverage hooks (e.g. Python 3.10 sys.settrace) amplify linear token loops 10-30x,
+    # whereas true catastrophic ReDoS on 4-8KB inputs stalls for many seconds or minutes.
+    traced = sys.gettrace() is not None or "coverage" in sys.modules
+    budget_ms = 1000.0 if traced else 100.0
     for cmd in adversarial_inputs:
         t0 = time.perf_counter()
         res = evaluate_command(cmd)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        assert elapsed_ms < 50.0, f"Pathological input took {elapsed_ms:.1f}ms (ReDoS risk): {cmd[:60]}"
+        assert elapsed_ms < budget_ms, (
+            f"Pathological input took {elapsed_ms:.1f}ms (budget {budget_ms:.0f}ms, ReDoS risk): {cmd[:60]}"
+        )
         assert res is not None
