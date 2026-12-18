@@ -102,22 +102,33 @@ class GuardResult:
             Severity.WARN: "warning",
             Severity.INFO: "note",
         }
-        results = [
-            {
-                "ruleId": f.rule_id,
-                "level": level_map[f.severity],
-                "message": {"text": f"{f.message} ({f.segment})" if f.segment else f.message},
-                "locations": [
-                    {
-                        "physicalLocation": {
-                            "artifactLocation": {"uri": uri},
-                            "region": {"startLine": 1},
+        seen_rules: dict[str, dict[str, Any]] = {}
+        results: list[dict[str, Any]] = []
+        for f in self.findings:
+            if f.rule_id not in seen_rules:
+                short = f"{f.category}: {f.rule_id}"
+                seen_rules[f.rule_id] = {
+                    "id": f.rule_id,
+                    "name": f.rule_id.replace("-", ""),
+                    "shortDescription": {"text": short},
+                    "fullDescription": {"text": f.remediation or f.message},
+                    "defaultConfiguration": {"level": level_map[f.severity]},
+                }
+            results.append(
+                {
+                    "ruleId": f.rule_id,
+                    "level": level_map[f.severity],
+                    "message": {"text": f"{f.message} ({f.segment})" if f.segment else f.message},
+                    "locations": [
+                        {
+                            "physicalLocation": {
+                                "artifactLocation": {"uri": uri},
+                                "region": {"startLine": 1},
+                            }
                         }
-                    }
-                ],
-            }
-            for f in self.findings
-        ]
+                    ],
+                }
+            )
         return {
             "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
             "version": "2.1.0",
@@ -128,6 +139,7 @@ class GuardResult:
                             "name": "agent-shell-guard",
                             "version": version,
                             "informationUri": "https://github.com/Miss-G54/agent-shell-guard",
+                            "rules": list(seen_rules.values()),
                         }
                     },
                     "results": results,

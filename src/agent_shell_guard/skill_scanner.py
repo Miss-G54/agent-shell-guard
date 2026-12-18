@@ -5,6 +5,7 @@ import os
 import re
 from pathlib import Path
 
+from agent_shell_guard.agent_config_audit import audit_agent_config_json
 from agent_shell_guard.cicd_supply_audit import (
     audit_cicd_yaml,
     audit_package_json_supply_chain,
@@ -225,6 +226,15 @@ def _scan_json_manifest(text: str, rel_label: str, fp: Path, pol: GuardPolicy) -
         findings.extend(audit_package_json_supply_chain(parsed, rel_label))
     findings.extend(audit_mcp_neighborjack(parsed, rel_label))
     findings.extend(audit_ide_workspace_json(parsed, fp.name, rel_label))
+    from agent_shell_guard.engine import evaluate_command
+
+    findings.extend(
+        audit_agent_config_json(
+            parsed,
+            rel_label,
+            evaluate_fn=lambda c: evaluate_command(c, policy=pol, base_dir=fp.parent),
+        )
+    )
     return findings
 
 

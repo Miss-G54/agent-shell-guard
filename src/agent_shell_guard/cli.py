@@ -279,6 +279,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
         flagged: list[dict[str, object]] = []
         sarif_results: list[dict[str, object]] = []
+        sarif_rules: dict[str, dict[str, object]] = {}
         blocked_any = False
         for lineno, line in enumerate(text.splitlines(), start=1):
             stripped = line.strip()
@@ -291,6 +292,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 flagged.append({"line": lineno, **res.to_dict()})
                 if args.sarif:
                     partial = res.to_sarif(__version__, uri=args.file)
+                    for rule in partial["runs"][0]["tool"]["driver"].get("rules", []):
+                        sarif_rules.setdefault(str(rule["id"]), rule)
                     for item in partial["runs"][0]["results"]:
                         item["locations"][0]["physicalLocation"]["region"]["startLine"] = lineno
                         sarif_results.append(item)
@@ -299,6 +302,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 command=args.file,
                 decision=Decision.DENY if blocked_any else Decision.ALLOW,
             ).to_sarif(__version__, uri=args.file)
+            base["runs"][0]["tool"]["driver"]["rules"] = list(sarif_rules.values())
             base["runs"][0]["results"] = sarif_results
             print(json.dumps(base, indent=2))
         elif args.as_json:

