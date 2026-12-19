@@ -65,7 +65,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--strict-profile",
         choices=tuple(sorted(BUILTIN_STRICT_PROFILES.keys())),
         default=None,
-        help="Enable Tier-2 fail-closed strict allowlist profile (e.g. 'dev-readonly-ci').",
+        help=(
+            "Enable Tier-2 fail-closed strict allowlist profile "
+            "(e.g. 'dev-readonly-ci', 'git-readonly', 'ops-inspect', 'ci-lint-test')."
+        ),
     )
     p_check.add_argument(
         "--no-inspect-scripts",

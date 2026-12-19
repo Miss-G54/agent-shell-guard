@@ -14,6 +14,7 @@ from agent_shell_guard.parser_budget import MAX_PARSE_DEPTH, check_command_budge
 from agent_shell_guard.policy import discover_policy_path, load_policy
 from agent_shell_guard.rules import (
     check_cloud_and_k8s_rules,
+    check_database_rules,
     check_docker_rules,
     check_filesystem_and_git_rules,
     check_network_secrets_and_tty,
@@ -99,6 +100,7 @@ def _collect_raw_findings(
         raw_findings.extend(check_persistence_and_evasion(target_cmd, segs))
         raw_findings.extend(check_package_supply_chain(segs))
         raw_findings.extend(check_cloud_and_k8s_rules(segs))
+        raw_findings.extend(check_database_rules(target_cmd, segs))
         raw_findings.extend(check_guard_tampering(segs, pol, command=target_cmd))
         raw_findings.extend(check_bypass_and_lolbin_rules(target_cmd, segs))
         return segs, inl

@@ -20,17 +20,23 @@ from agent_shell_guard.shim import render_shim, write_shim
 from agent_shell_guard.skill_scanner import scan_skill_path
 from agent_shell_guard.strict_allowlist import (
     BUILTIN_STRICT_PROFILES,
+    CI_LINT_TEST_PROFILE,
     DEFAULT_DEV_READONLY_PROFILE,
+    GIT_READONLY_PROFILE,
+    OPS_INSPECT_PROFILE,
     CommandAllowSpec,
     StrictAllowlistProfile,
     evaluate_dual_tier,
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.20.0"
+__version__ = "0.21.0"
 __all__ = [
     "BUILTIN_STRICT_PROFILES",
+    "CI_LINT_TEST_PROFILE",
     "DEFAULT_DEV_READONLY_PROFILE",
+    "GIT_READONLY_PROFILE",
+    "OPS_INSPECT_PROFILE",
     "REPO_SURFACES",
     "CommandAllowSpec",
     "Decision",

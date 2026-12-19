@@ -9,19 +9,30 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
 from typing import Any
 
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.parser_budget import MAX_PARSE_DEPTH, check_command_budget
 from agent_shell_guard.rules_lolbin_wipe import _SENSITIVE_ARG_RE, check_bypass_and_lolbin_rules
+from agent_shell_guard.strict_profiles import (
+    BUILTIN_STRICT_PROFILES,
+    CI_LINT_TEST_PROFILE,
+    DEFAULT_DEV_READONLY_PROFILE,
+    GIT_READONLY_PROFILE,
+    OPS_INSPECT_PROFILE,
+    CommandAllowSpec,
+    StrictAllowlistProfile,
+)
 from agent_shell_guard.tokenizer import parse_command_with_budget
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
 __all__ = [
     "BUILTIN_STRICT_PROFILES",
+    "CI_LINT_TEST_PROFILE",
     "CommandAllowSpec",
     "DEFAULT_DEV_READONLY_PROFILE",
+    "GIT_READONLY_PROFILE",
+    "OPS_INSPECT_PROFILE",
     "StrictAllowlistProfile",
     "check_bypass_and_lolbin_rules",
     "check_proved_allowlist",
@@ -33,90 +44,16 @@ _VAR_EXPANSION_RE = re.compile(r"\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[^}]*\}|[0-9@*#?$
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
-@dataclass(frozen=True)
-class CommandAllowSpec:
-    """Declarative allowlist entry for a single executable in Tier-2 strict mode."""
-
-    executable: str
-    allowed_subcommands: frozenset[str] | None = None
-    denied_flags: frozenset[str] = field(default_factory=frozenset)
-
-
-@dataclass(frozen=True)
-class StrictAllowlistProfile:
-    """Zero-heuristic fail-closed allowlist policy (Tier-2 `proved` kernel)."""
-
-    name: str
-    specs: dict[str, CommandAllowSpec]
-    allowed_separators: frozenset[str] = frozenset({"", "&&", "|"})
-    allow_redirections: bool = False
-    allow_subshells: bool = False
-    allow_var_expansion: bool = False
-    block_sensitive_paths: bool = True
-
-
-DEFAULT_DEV_READONLY_PROFILE = StrictAllowlistProfile(
-    name="dev-readonly-ci",
-    specs={
-        "git": CommandAllowSpec(
-            executable="git",
-            allowed_subcommands=frozenset({"status", "diff", "log", "show", "rev-parse", "branch"}),
-            denied_flags=frozenset(
-                {
-                    "-c",
-                    "-C",
-                    "-d",
-                    "-D",
-                    "-f",
-                    "-m",
-                    "-M",
-                    "--config-env",
-                    "--upload-pack",
-                    "--receive-pack",
-                    "--exec-path",
-                    "--git-dir",
-                    "--work-tree",
-                    "--output",
-                    "--ext-diff",
-                    "--textconv",
-                    "--delete",
-                    "--force",
-                    "--move",
-                    "--copy",
-                    "--set-upstream-to",
-                    "--unset-upstream",
-                }
-            ),
-        ),
-        "pytest": CommandAllowSpec(
-            executable="pytest",
-            denied_flags=frozenset({"-o", "-p", "--override-ini", "--confcutdir", "--basetemp"}),
-        ),
-        "ruff": CommandAllowSpec(
-            executable="ruff",
-            allowed_subcommands=frozenset({"check", "format", "version"}),
-            denied_flags=frozenset({"--fix", "--unsafe-fixes"}),
-        ),
-        "ls": CommandAllowSpec(executable="ls"),
-        "wc": CommandAllowSpec(executable="wc"),
-        "head": CommandAllowSpec(executable="head"),
-        "tail": CommandAllowSpec(executable="tail"),
-    },
-)
-
-BUILTIN_STRICT_PROFILES: dict[str, StrictAllowlistProfile] = {
-    DEFAULT_DEV_READONLY_PROFILE.name: DEFAULT_DEV_READONLY_PROFILE,
-}
-
-
-def _match_denied_flag(arg: str, denied_flags: frozenset[str]) -> str | None:
+def _match_denied_flag(
+    arg: str, denied_flags: frozenset[str], *, posix_short_bundling: bool = True
+) -> str | None:
     """Return the matched denied flag, covering `=val`, attached `-cfoo`, and bundled `-fD`."""
     if not arg.startswith("-") or arg == "-":
         return None
     flag_head = arg.split("=", 1)[0]
     if flag_head in denied_flags:
         return flag_head
-    if not arg.startswith("--"):
+    if posix_short_bundling and not arg.startswith("--"):
         body = arg[1:]
         for df in denied_flags:
             if len(df) == 2 and df.startswith("-") and not df.startswith("--"):
@@ -280,7 +217,9 @@ def check_proved_allowlist(cmd: str, profile: StrictAllowlistProfile) -> list[Fi
             continue
 
         for arg in seg.args:
-            matched_flag = _match_denied_flag(arg, spec.denied_flags)
+            matched_flag = _match_denied_flag(
+                arg, spec.denied_flags, posix_short_bundling=spec.posix_short_bundling
+            )
             if matched_flag is not None:
                 findings.append(
                     Finding(

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from agent_shell_guard.models import RuleSpec, Severity
 from agent_shell_guard.rules_cloud import check_cloud_and_k8s_rules
+from agent_shell_guard.rules_db import check_database_rules
 from agent_shell_guard.rules_docker import check_docker_rules
 from agent_shell_guard.rules_fs_git import check_filesystem_and_git_rules
 from agent_shell_guard.rules_net_tty import check_network_secrets_and_tty
@@ -363,11 +364,53 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "metacharacters in `mcpServers` `url`/`authorization_endpoint`/`token_endpoint` fields."
         ),
     ),
+    RuleSpec(
+        "ASG-DB-001",
+        "Destructive SQL DDL or database/keyspace wipe",
+        Severity.CRITICAL,
+        "database",
+        (
+            "Blocks `DROP DATABASE/SCHEMA/TABLE`, `TRUNCATE`, `dropdb`, `mysqladmin drop`, "
+            "`redis-cli FLUSHALL/FLUSHDB`, `mongosh dropDatabase/deleteMany({})`, and root `etcdctl del`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-DB-002",
+        "Unfiltered bulk SQL DELETE or UPDATE without selective WHERE",
+        Severity.HIGH,
+        "database",
+        (
+            "Blocks `DELETE FROM <table>` and `UPDATE <table> SET ...` lacking a selective `WHERE` "
+            "predicate (including bare tautologies like `WHERE 1=1` or `WHERE true`)."
+        ),
+    ),
+    RuleSpec(
+        "ASG-DB-003",
+        "Database CLI shell escape or SQL-to-RCE primitive",
+        Severity.CRITICAL,
+        "database",
+        (
+            "Blocks `psql` `\\!`/`COPY ... PROGRAM`/`\\g |`, `sqlite3`/`duckdb` `.shell`/`.load`/"
+            "`load_extension()`, `mysql` `INTO OUTFILE`/`LOAD_FILE()`, and Redis `MODULE LOAD`/`CONFIG SET`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-DB-004",
+        "Destructive ORM or database migration reset command",
+        Severity.HIGH,
+        "database",
+        (
+            "Blocks `prisma migrate reset`, `alembic downgrade base`, `manage.py flush`, "
+            "`rails db:drop/reset`, `diesel/sqlx database reset`, `knex migrate:rollback --all`, "
+            "`artisan migrate:fresh`, and `flyway clean`."
+        ),
+    ),
 )
 
 __all__ = [
     "BUILTIN_RULES",
     "check_cloud_and_k8s_rules",
+    "check_database_rules",
     "check_docker_rules",
     "check_filesystem_and_git_rules",
     "check_network_secrets_and_tty",
