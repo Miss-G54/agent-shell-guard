@@ -24,6 +24,7 @@ from agent_shell_guard.repo_scanner import REPO_SURFACES, scan_repo
 from agent_shell_guard.rules import BUILTIN_RULES
 from agent_shell_guard.shim import render_shim, write_shim
 from agent_shell_guard.skill_scanner import scan_skill_path
+from agent_shell_guard.strict_allowlist import BUILTIN_STRICT_PROFILES, evaluate_dual_tier
 
 _POLICY_HELP = (
     "Path to JSON or TOML policy file (`.agent-shell-guard.toml`, `pyproject.toml`, `policy.json`), "
@@ -60,6 +61,12 @@ def _build_parser() -> argparse.ArgumentParser:
     p_check.add_argument("cmd", help="Shell command string to inspect (use '-' to read from stdin).")
     p_check.add_argument("--policy", help=_POLICY_HELP)
     p_check.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_check.add_argument(
+        "--strict-profile",
+        choices=tuple(sorted(BUILTIN_STRICT_PROFILES.keys())),
+        default=None,
+        help="Enable Tier-2 fail-closed strict allowlist profile (e.g. 'dev-readonly-ci').",
+    )
     p_check.add_argument(
         "--no-inspect-scripts",
         action="store_true",
@@ -272,7 +279,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "check":
         cmd = sys.stdin.read() if args.cmd == "-" else args.cmd
-        res = evaluate_command(cmd, policy=policy)
+        if getattr(args, "strict_profile", None):
+            res, _meta = evaluate_dual_tier(cmd, policy=policy, allowlist_profile=args.strict_profile)
+        else:
+            res = evaluate_command(cmd, policy=policy)
         if args.sarif:
             print(json.dumps(res.to_sarif(__version__), indent=2))
         elif args.as_json:

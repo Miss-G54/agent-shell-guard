@@ -21,6 +21,7 @@ from agent_shell_guard.rules import (
     check_persistence_and_evasion,
 )
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
+from agent_shell_guard.rules_lolbin_wipe import check_bypass_and_lolbin_rules
 from agent_shell_guard.rules_python_ast import inspect_python_source
 from agent_shell_guard.script_inspector import (
     _norm_path_for_match,
@@ -99,6 +100,7 @@ def _collect_raw_findings(
         raw_findings.extend(check_package_supply_chain(segs))
         raw_findings.extend(check_cloud_and_k8s_rules(segs))
         raw_findings.extend(check_guard_tampering(segs, pol, command=target_cmd))
+        raw_findings.extend(check_bypass_and_lolbin_rules(target_cmd, segs))
         return segs, inl
 
     segments, inline_files = _run_detectors(cmd)

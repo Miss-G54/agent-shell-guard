@@ -18,11 +18,21 @@ from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult
 from agent_shell_guard.repo_scanner import REPO_SURFACES, RepoFinding, RepoScanResult, scan_repo
 from agent_shell_guard.shim import render_shim, write_shim
 from agent_shell_guard.skill_scanner import scan_skill_path
+from agent_shell_guard.strict_allowlist import (
+    BUILTIN_STRICT_PROFILES,
+    DEFAULT_DEV_READONLY_PROFILE,
+    CommandAllowSpec,
+    StrictAllowlistProfile,
+    evaluate_dual_tier,
+)
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.19.0"
+__version__ = "0.20.0"
 __all__ = [
+    "BUILTIN_STRICT_PROFILES",
+    "DEFAULT_DEV_READONLY_PROFILE",
     "REPO_SURFACES",
+    "CommandAllowSpec",
     "Decision",
     "ExplainTrace",
     "Finding",
@@ -31,11 +41,13 @@ __all__ = [
     "RepoFinding",
     "RepoScanResult",
     "Severity",
+    "StrictAllowlistProfile",
     "__version__",
     "build_mcp_lockfile",
     "canonical_tool_digest",
     "discover_policy_path",
     "evaluate_command",
+    "evaluate_dual_tier",
     "evaluate_hook_payload",
     "explain_command",
     "format_explain_text",
