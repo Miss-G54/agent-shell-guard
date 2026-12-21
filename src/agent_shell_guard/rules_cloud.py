@@ -1,6 +1,8 @@
 """Kubernetes, IaC, Cloud (AWS/GCP/Azure), Vault, and IMDS guards (`ASG-CLOUD-001`, `ASG-CLOUD-002`)."""
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from agent_shell_guard.cloud_iac_helpers import IMDS_RE, check_iac, check_vault
 from agent_shell_guard.cloud_k8s_helpers import (
     K8S_BINS,
@@ -59,7 +61,7 @@ _GCP_PRIV_ROLES = ("roles/owner", "roles/editor", "roles/iam.securityadmin")
 _AZ_PRIV_ROLES = frozenset({"owner", "contributor", "user access administrator"})
 
 
-def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
+def _check_aws(seg: ParsedSegment, args: Sequence[str]) -> list[Finding]:
     subs, rest = split_subcommands(args, _AWS_VALUE_FLAGS, limit=2)
     if len(subs) < 2:
         return []
@@ -149,7 +151,7 @@ def _check_aws(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     return []
 
 
-def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: list[str]) -> list[Finding]:
+def _check_gcloud_or_az(seg: ParsedSegment, exe: str, args: Sequence[str]) -> list[Finding]:
     if exe == "gsutil":
         subs, rest = split_subcommands(args, frozenset({"-o", "-h"}), limit=1)
         if subs and subs[0] == "rm" and (has_flag(rest, "-r", "--recursive") or "-R" in rest):

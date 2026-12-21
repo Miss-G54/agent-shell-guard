@@ -68,7 +68,7 @@ class TestSec002CredentialStoreRead:
         assert "ASG-SEC-002" in [f.rule_id for f in res.findings]
 
     def test_allows_policy_override_for_sec002(self) -> None:
-        pol = GuardPolicy(warn_only_rules=("ASG-SEC-002",))
+        pol = GuardPolicy(warn_only_rules=frozenset({"ASG-SEC-002"}))
         res = evaluate_command("cat ~/.aws/credentials", policy=pol)
         assert res.decision == Decision.WARN
 

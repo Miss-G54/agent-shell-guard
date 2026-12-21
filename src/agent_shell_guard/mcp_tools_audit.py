@@ -213,7 +213,8 @@ def scan_mcp_tools(
             )
 
     if lockfile is not None:
-        pinned = lockfile.get("tools") if isinstance(lockfile.get("tools"), dict) else {}
+        raw_tools = lockfile.get("tools")
+        pinned: dict[str, Any] = raw_tools if isinstance(raw_tools, dict) else {}
         live_map = {str(t.get("name", "")).strip(): canonical_tool_digest(t) for t in tools if t.get("name")}
         for name, digest in sorted(live_map.items()):
             if name not in pinned:

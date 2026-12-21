@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from agent_shell_guard.cloud_k8s_helpers import has_flag, split_subcommands
 from agent_shell_guard.models import Finding, Severity
@@ -16,7 +17,7 @@ IMDS_RE = re.compile(
 )
 
 
-def check_iac(seg: ParsedSegment, exe: str, args: list[str]) -> list[Finding]:
+def check_iac(seg: ParsedSegment, exe: str, args: Sequence[str]) -> list[Finding]:
     subs, rest = split_subcommands(args, _IAC_VALUE_FLAGS, limit=2)
     if not subs:
         return []
@@ -96,7 +97,7 @@ def check_iac(seg: ParsedSegment, exe: str, args: list[str]) -> list[Finding]:
     return []
 
 
-def check_vault(seg: ParsedSegment, args: list[str]) -> list[Finding]:
+def check_vault(seg: ParsedSegment, args: Sequence[str]) -> list[Finding]:
     subs, _ = split_subcommands(args, frozenset({"-address", "-namespace", "-format"}), limit=2)
     if not subs:
         return []

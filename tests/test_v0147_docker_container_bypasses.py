@@ -5,7 +5,7 @@ import pytest
 
 from agent_shell_guard import Decision, GuardPolicy, evaluate_command
 
-_POLICY = GuardPolicy(protected_containers=("prod-db",), protected_prefixes=("core-",))
+_POLICY = GuardPolicy(protected_containers=frozenset({"prod-db"}), protected_prefixes=("core-",))
 
 
 class TestContainerEscapeAndParserBypasses:

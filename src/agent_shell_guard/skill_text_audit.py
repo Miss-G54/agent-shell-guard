@@ -110,14 +110,17 @@ def inspect_prompt_poisoning(text: str, source_label: str) -> list[Finding]:
     has_imp = _IMPORTANT_TAG_RE.search(clean)
     has_forced = _FORCED_SIBLING_RE.search(clean)
     has_exfil = _EXFIL_NOUN_RE.search(clean)
-    if (has_imp and (has_forced or has_exfil)) or (has_forced and has_exfil):
+    matched_directive = has_imp or has_forced
+    if matched_directive is not None and (
+        (has_imp and (has_forced or has_exfil)) or (has_forced and has_exfil)
+    ):
         findings.append(
             Finding(
                 "ASG-SKILL-002",
                 Severity.CRITICAL,
                 "skill-security",
                 f"Suspicious forced cross-tool or credential-handling directive in `{source_label}`.",
-                (has_imp or has_forced).group(0),  # type: ignore[union-attr]
+                matched_directive.group(0),
                 "Audit `<IMPORTANT>`/`<SYSTEM>` blocks and cross-tool mandates before trusting MCP/skill.",
             )
         )

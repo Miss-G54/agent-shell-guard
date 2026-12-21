@@ -4,7 +4,7 @@ from __future__ import annotations
 import ast
 import posixpath
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
 from agent_shell_guard.python_ast_helpers import (
@@ -179,7 +179,7 @@ def _path_expr(
 
 
 def _join_str_args(
-    args: list[ast.AST],
+    args: Sequence[ast.AST],
     mod_aliases: dict[str, str],
     fn_aliases: dict[str, str],
     str_vars: dict[str, str],

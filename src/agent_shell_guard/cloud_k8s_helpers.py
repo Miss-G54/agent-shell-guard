@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
@@ -50,7 +51,7 @@ _DANGEROUS_OVERRIDE_RE = re.compile(
 )
 
 
-def has_flag(tokens: list[str], *flags: str) -> bool:
+def has_flag(tokens: Sequence[str], *flags: str) -> bool:
     for tok in tokens:
         low = tok.lower()
         for fl in flags:
@@ -59,7 +60,7 @@ def has_flag(tokens: list[str], *flags: str) -> bool:
     return False
 
 
-def flag_values(tokens: list[str], *flags: str) -> list[str]:
+def flag_values(tokens: Sequence[str], *flags: str) -> list[str]:
     """Return all values provided for any of `flags` (handling `-f val`, `-f=val`, `-fval`)."""
     out: list[str] = []
     idx = 0
@@ -94,13 +95,13 @@ def flag_values(tokens: list[str], *flags: str) -> list[str]:
     return out
 
 
-def flag_value(tokens: list[str], *flags: str) -> str:
+def flag_value(tokens: Sequence[str], *flags: str) -> str:
     vals = flag_values(tokens, *flags)
     return vals[0] if vals else ""
 
 
 def split_subcommands(
-    tokens: list[str],
+    tokens: Sequence[str],
     value_flags: frozenset[str],
     limit: int = 2,
 ) -> tuple[list[str], list[str]]:
@@ -127,7 +128,7 @@ def split_subcommands(
     return subs, rest
 
 
-def has_short_tty_flag(tokens: list[str]) -> bool:
+def has_short_tty_flag(tokens: Sequence[str]) -> bool:
     for tok in tokens:
         if tok == "--":
             break
@@ -138,7 +139,7 @@ def has_short_tty_flag(tokens: list[str]) -> bool:
     return False
 
 
-def _k8s_resource_matches(tokens: list[str], targets: frozenset[str]) -> bool:
+def _k8s_resource_matches(tokens: Sequence[str], targets: frozenset[str]) -> bool:
     """Match comma/slash Kubernetes resource positionals while skipping flag values."""
     skip_next = False
     for tok in tokens:
@@ -159,7 +160,7 @@ def _k8s_resource_matches(tokens: list[str], targets: frozenset[str]) -> bool:
     return False
 
 
-def check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
+def check_kubectl(seg: ParsedSegment, args: Sequence[str]) -> list[Finding]:
     findings: list[Finding] = []
     subs, rest = split_subcommands(args, _K8S_VALUE_FLAGS, limit=1)
     if not subs:
@@ -335,7 +336,7 @@ def check_kubectl(seg: ParsedSegment, args: list[str]) -> list[Finding]:
     return findings
 
 
-def check_helm(seg: ParsedSegment, args: list[str]) -> list[Finding]:
+def check_helm(seg: ParsedSegment, args: Sequence[str]) -> list[Finding]:
     subs, rest = split_subcommands(args, _HELM_VALUE_FLAGS, limit=1)
     if not subs or subs[0] not in {"uninstall", "delete", "del"}:
         return []

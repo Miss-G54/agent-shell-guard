@@ -3,15 +3,16 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any
 
 from agent_shell_guard.models import GuardPolicy, Severity
 from agent_shell_guard.toml_fallback import parse_toml_fallback as _parse_toml_fallback
 
-try:
-    import tomllib as _tomllib  # type: ignore[import-not-found]
-except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
+if sys.version_info >= (3, 11):
+    import tomllib as _tomllib
+else:  # pragma: no cover - Python 3.10 fallback
     _tomllib = None
 
 DEFAULT_TOML_FILENAME = ".agent-shell-guard.toml"
