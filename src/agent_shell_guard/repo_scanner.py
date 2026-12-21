@@ -10,6 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from agent_shell_guard.agent_rule_audit import (
+    audit_agent_file_envelope,
+    audit_always_on_agent_rule,
+)
 from agent_shell_guard.cicd_supply_audit import audit_cicd_yaml_located
 from agent_shell_guard.docker_compose_audit import audit_docker_compose_yaml, is_compose_filename
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, Severity
@@ -38,7 +42,9 @@ _SKIP_DIRS: frozenset[str] = frozenset(
         "target",
     }
 )
-_AGENT_DIRS: frozenset[str] = frozenset({".claude", ".gemini", ".cursor", ".vscode", ".agents"})
+_AGENT_DIRS: frozenset[str] = frozenset(
+    {".claude", ".gemini", ".cursor", ".vscode", ".agents", ".windsurf", ".clinerules"}
+)
 _AGENT_DIR_EXTS: frozenset[str] = frozenset(
     {
         ".json", ".jsonc", ".code-workspace", ".md", ".mdc",
@@ -49,6 +55,7 @@ _AGENT_FILES: frozenset[str] = frozenset(
     {
         ".mcp.json", "mcp.json", ".cursorrules", ".windsurfrules",
         ".clinerules", "claude.md", "agents.md", "gemini.md", "skill.md",
+        "copilot-instructions.md",
     }
 )
 _GIT_FILES: frozenset[str] = frozenset({".gitmodules", ".gitconfig", "gitconfig", ".gitattributes"})
@@ -228,9 +235,8 @@ def _classify_surface(rel_posix: str, name: str) -> str | None:
 
     if (
         any(p in _AGENT_DIRS for p in parts[:-1])
-        and (ext in _AGENT_DIR_EXTS or name_l in _AGENT_FILES)
-    ) or (
-        name_l.endswith(".code-workspace")
+        or (rel_l.startswith(".github/instructions/") and rel_l.endswith(".instructions.md"))
+        or name_l.endswith(".code-workspace")
         or name_l in _AGENT_FILES
         or ("skills" in parts[:-1] and ext in (".md", ".markdown"))
     ):
@@ -256,6 +262,14 @@ def _extract_line_no(f: Finding) -> int:
 
 
 def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) -> list[RepoFinding]:
+    located: list[tuple[int, Finding]] = []
+    if surface == "agent":
+        env_findings, skip_text = audit_agent_file_envelope(fp, rel_posix)
+        for ef in env_findings:
+            located.append((1, ef))
+        if skip_text:
+            return [RepoFinding(path=rel_posix, line=1, surface=surface, finding=f) for _, f in located]
+
     try:
         if fp.stat().st_size > _MAX_FILE_BYTES:
             return []
@@ -263,7 +277,6 @@ def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) ->
     except OSError:
         return []
 
-    located: list[tuple[int, Finding]] = []
     if surface == "cicd":
         for uf in scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_posix):
             located.append((1, uf))
@@ -282,6 +295,9 @@ def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) ->
         for sf in _evaluate_shell_block(text, rel_posix, pol, fp.parent, prefix="Git hook"):
             located.append((1, sf))
     else:
+        if surface == "agent":
+            for af in audit_always_on_agent_rule(text, rel_posix):
+                located.append((1, af))
         for sf in _scan_single_file(fp, rel_posix, pol):
             located.append((_extract_line_no(sf), sf))
 

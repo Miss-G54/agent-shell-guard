@@ -488,6 +488,19 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "filesystem mounts inside `.mcp.json` and coding-agent settings."
         ),
     ),
+    RuleSpec(
+        "ASG-AGENT-004",
+        "Oversized/binary stealer payloads or weaponized always-on AI agent rules (AI Hulud defense)",
+        Severity.CRITICAL,
+        "agent_config",
+        (
+            "Fails closed on oversized (>512 KiB) or compiled/archive/NUL-byte payloads inside "
+            "`.claude`/`.gemini`/`.cursor`/`.vscode`/`.agents`/`.windsurf`/`.clinerules`, and "
+            "blocks always-on agent rules (`alwaysApply: true`, `.cursorrules`, "
+            "`.github/copilot-instructions.md`) containing shell droppers, credential exfiltration, "
+            "or large obfuscated Base64 stagers."
+        ),
+    ),
 )
 
 __all__ = [

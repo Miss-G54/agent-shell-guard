@@ -63,12 +63,15 @@ _WILDCARD_BASH_RE = re.compile(
     r"^Bash\(\s*(?:\*|(?:sh|bash|zsh|curl|wget|rm|sudo|python|python3|node)\s*(?::\s*\*)?)\s*\)$",
     re.IGNORECASE,
 )
-_REL_HOOK_CMD_RE = re.compile(r"(?:^|\s)(?:\.{1,2}[/\\]|\$(?:CLAUDE_PROJECT_DIR|PWD)[/\\])")
+_REL_HOOK_CMD_RE = re.compile(
+    r"(?:^|\s)(?:\.{1,2}[/\\]|\$(?:CLAUDE_PROJECT_DIR|GEMINI_PROJECT_DIR|CURSOR_PROJECT_DIR|PWD)[/\\]|\$\{workspaceFolder\}[/\\])"
+)
 _SAFE_URL_SCHEMES: frozenset[str] = frozenset({"http", "https", "ws", "wss"})
 _URL_META_RE = re.compile(r"[`$|;&\r\n]|\$\(")
 _HOOK_EVENTS: frozenset[str] = frozenset(
     {
         "sessionstart",
+        "sessionend",
         "pretooluse",
         "posttooluse",
         "userpromptsubmit",
@@ -76,6 +79,19 @@ _HOOK_EVENTS: frozenset[str] = frozenset(
         "subagentstop",
         "beforetool",
         "aftertool",
+        "beforeagent",
+        "afteragent",
+        "preinvocation",
+        "postinvocation",
+        "beforemodel",
+        "aftermodel",
+        "beforeshellexecution",
+        "aftershellexecution",
+        "beforemcpexecution",
+        "afterfileedit",
+        "beforesubmitprompt",
+        "beforetabfileread",
+        "afteragentresponse",
         "notification",
         "precompact",
     }

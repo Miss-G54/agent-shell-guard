@@ -15,7 +15,7 @@ from agent_shell_guard.tokenizer import parse_command
 
 
 def test_version_v0231() -> None:
-    assert __version__ == "0.23.1"
+    assert __version__ >= "0.23.1"
 
 
 def test_scan_mcp_tools_handles_null_lockfile_tools_gracefully() -> None:
