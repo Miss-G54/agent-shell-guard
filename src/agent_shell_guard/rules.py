@@ -405,6 +405,89 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "`artisan migrate:fresh`, and `flyway clean`."
         ),
     ),
+    RuleSpec(
+        "ASG-SANDBOX-001",
+        "Linux cgroup or kernel helper sandbox escape",
+        Severity.CRITICAL,
+        "sandbox_escape",
+        (
+            "Blocks container/sandbox escape writes targeting `/sys/fs/cgroup/*/release_agent`, "
+            "`notify_on_release`, and `/proc/sys/kernel/(core_pattern|modprobe|hotplug|uevent_helper)`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SANDBOX-002",
+        "Linux procfs host-boundary or raw memory escape",
+        Severity.CRITICAL,
+        "sandbox_escape",
+        (
+            "Blocks access to `/proc/1/*`, `/proc/*/mem`, `/proc/kcore`, and `/proc/sysrq-trigger`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SANDBOX-003",
+        "Linux namespace pivot, capability elevation, or sensitive ACL tampering",
+        Severity.HIGH,
+        "sandbox_escape",
+        (
+            "Blocks `pivot_root`, `capsh` UID/GID/capability elevation, and `setfacl`/`getfacl` "
+            "targeting sensitive system or credential directories."
+        ),
+    ),
+    RuleSpec(
+        "ASG-TOKEN-001",
+        "Cloud IMDS, Kubernetes service-account token, or credential store network exfiltration",
+        Severity.CRITICAL,
+        "token_exfil",
+        (
+            "Blocks access to Kubernetes service-account token files, cloud IMDS metadata endpoints, "
+            "and outbound network exfiltration of `~/.kube`/`~/.docker`/`~/.git-credentials`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-TOKEN-002",
+        "Filtered environment secret dump to network or external temp file",
+        Severity.HIGH,
+        "token_exfil",
+        (
+            "Blocks `env`/`printenv`/`/proc/*/environ` filtered for secret/token keywords and piped "
+            "to outbound tools or `/tmp`/`/dev/shm`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-IAM-001",
+        "Standing / long-lived credential minting or ambient agent privilege grant",
+        Severity.HIGH,
+        "agent_iam",
+        (
+            "Blocks long-lived (>4h) `kubectl create token`, `aws sts`, `vault token create`, and "
+            "`op service-account`/`connect` tokens, `gh auth token` dumps, admin OAuth scope "
+            "escalation, and non-read-only `npm token create`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-IAM-002",
+        "Human-identity credential delegation, SSH agent forwarding, or personal vault extraction",
+        Severity.HIGH,
+        "agent_iam",
+        (
+            "Blocks `ssh -A`/`ForwardAgent=yes`, `SSH_AUTH_SOCK` & human CLI credential mounts in "
+            "containers, `gcloud auth application-default` dumps, and raw secret reads from "
+            "1Password (`op`), Bitwarden (`bw`), macOS Keychain, `secret-tool`, `pass`, `lpass`, "
+            "and `git credential fill`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-AGENT-003",
+        "Standing human credentials, SSH agent forwarding, or unscoped mounts in AI agent / MCP config",
+        Severity.CRITICAL,
+        "agent_config",
+        (
+            "Detects hardcoded live PATs/API keys/PEM keys/basic-auth URLs (redacted in output), "
+            "`SSH_AUTH_SOCK` passthrough, personal credential dir exposure, and unscoped root/home "
+            "filesystem mounts inside `.mcp.json` and coding-agent settings."
+        ),
+    ),
 )
 
 __all__ = [

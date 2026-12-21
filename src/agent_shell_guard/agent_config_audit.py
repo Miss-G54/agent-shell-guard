@@ -18,6 +18,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import urlparse
 
+from agent_shell_guard.agent_identity_audit import audit_agent_identity_json
 from agent_shell_guard.models import Finding, GuardResult, Severity
 
 __all__ = ["audit_agent_config_json"]
@@ -313,4 +314,5 @@ def audit_agent_config_json(
         findings.extend(_audit_auto_approve_settings(parsed["settings"], rel_label, prefix="settings"))
     findings.extend(_audit_claude_agent_settings(parsed, rel_label, evaluate_fn))
     findings.extend(_audit_mcp_endpoints(parsed, rel_label))
+    findings.extend(audit_agent_identity_json(parsed, rel_label))
     return findings

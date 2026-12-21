@@ -21,6 +21,7 @@ from agent_shell_guard.rules import (
     check_package_supply_chain,
     check_persistence_and_evasion,
 )
+from agent_shell_guard.rules_agent_identity import check_agent_identity_rules
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_lolbin_wipe import check_bypass_and_lolbin_rules
 from agent_shell_guard.rules_python_ast import inspect_python_source
@@ -107,6 +108,7 @@ def _collect_raw_findings(
         raw_findings.extend(check_bypass_and_lolbin_rules(target_cmd, segs))
         raw_findings.extend(check_sandbox_escape_rules(target_cmd, segs))
         raw_findings.extend(check_token_scope_rules(target_cmd, segs))
+        raw_findings.extend(check_agent_identity_rules(segs))
         return segs, inl
 
     segments, inline_files = _run_detectors(cmd)
