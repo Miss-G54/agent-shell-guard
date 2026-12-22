@@ -9,6 +9,7 @@ from agent_shell_guard.pkg_supply_helpers import (
     is_cleartext_remote,
     is_raw_ip_remote,
 )
+from agent_shell_guard.pr_build_audit import audit_chained_workflow_run_and_iocs
 
 _PUBLISH_PROGS = frozenset({"npm", "pnpm", "yarn", "bun", "twine", "uv", "poetry", "cargo", "gem"})
 _DRY_RUN_FLAGS = frozenset({"--dry-run", "-n", "--check"})
@@ -505,6 +506,7 @@ def audit_cicd_yaml_located(
             )
         )
 
+    findings.extend(audit_chained_workflow_run_and_iocs(text, rel_label))
     return findings
 
 

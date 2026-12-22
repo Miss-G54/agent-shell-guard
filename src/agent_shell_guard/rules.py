@@ -501,6 +501,38 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "or large obfuscated Base64 stagers."
         ),
     ),
+    RuleSpec(
+        "ASG-COVERT-001",
+        "Zero-cost onset-deleted numerical-tone Pinyin/Jyutping covert LLM escape channel",
+        Severity.HIGH,
+        "covert_channel",
+        (
+            "Detects dense sequences of onset-deleted tone-numbered Pinyin/Jyutping tokens "
+            "(arXiv:2612.18866) that allow compromised LLM agents to smuggle covert instructions "
+            "or secrets through logged plaintext commands and agent rules."
+        ),
+    ),
+    RuleSpec(
+        "ASG-CICD-003",
+        "Chained `workflow_run` PR-artifact secret exposure & unmerged-PR preview-build exfiltration",
+        Severity.CRITICAL,
+        "cicd",
+        (
+            "Detects privileged `workflow_run` workflows ingesting untrusted fork artifacts/PRs "
+            "alongside repository secrets, plus `vercel.json`/`netlify.toml`/CI exfiltration sinks "
+            "(`ntfy.sh`, `webhook.site`) and confirmed unmerged-PR stealer scripts."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PKG-004",
+        "Untrusted in-tree PEP 517 `backend-path` / custom `build-backend` RCE in `pyproject.toml`",
+        Severity.CRITICAL,
+        "supply_chain",
+        (
+            "Blocks `pyproject.toml` `[build-system]` definitions specifying local `backend-path` "
+            "or custom underscore build backends that execute arbitrary Python during `pip install`."
+        ),
+    ),
 )
 
 __all__ = [

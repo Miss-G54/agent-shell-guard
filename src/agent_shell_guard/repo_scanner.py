@@ -15,8 +15,13 @@ from agent_shell_guard.agent_rule_audit import (
     audit_always_on_agent_rule,
 )
 from agent_shell_guard.cicd_supply_audit import audit_cicd_yaml_located
+from agent_shell_guard.covert_channel_guard import check_covert_channel
 from agent_shell_guard.docker_compose_audit import audit_docker_compose_yaml, is_compose_filename
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, Severity
+from agent_shell_guard.pr_build_audit import (
+    audit_preview_build_config,
+    audit_pyproject_build_system,
+)
 from agent_shell_guard.skill_extractors import extract_yaml_run_commands
 from agent_shell_guard.skill_scanner import _evaluate_shell_block, _scan_single_file
 from agent_shell_guard.symlink_guard import inspect_symlink_entry
@@ -62,7 +67,8 @@ _GIT_FILES: frozenset[str] = frozenset({".gitmodules", ".gitconfig", "gitconfig"
 _SUPPLY_FILES: frozenset[str] = frozenset(
     {
         ".npmrc", "pip.conf", "pip.ini", ".pypirc", "uv.toml",
-        "package.json", ".envrc", "makefile", "gnumakefile",
+        "package.json", "pyproject.toml", "vercel.json", "netlify.toml",
+        ".envrc", "makefile", "gnumakefile",
     }
 )
 _CICD_ROOT_FILES: frozenset[str] = frozenset(
@@ -280,6 +286,8 @@ def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) ->
     if surface == "cicd":
         for uf in scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_posix):
             located.append((1, uf))
+        for cf in check_covert_channel(text, rel_posix):
+            located.append((1, cf))
         located.extend(audit_cicd_yaml_located(text, rel_posix))
         for ln, run_cmd in extract_yaml_run_commands(text):
             ctx = f"{rel_posix}:L{ln}"
@@ -295,11 +303,19 @@ def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) ->
         for sf in _evaluate_shell_block(text, rel_posix, pol, fp.parent, prefix="Git hook"):
             located.append((1, sf))
     else:
-        if surface == "agent":
-            for af in audit_always_on_agent_rule(text, rel_posix):
-                located.append((1, af))
-        for sf in _scan_single_file(fp, rel_posix, pol):
-            located.append((_extract_line_no(sf), sf))
+        name_l = fp.name.lower()
+        if surface == "supply_chain" and name_l == "pyproject.toml":
+            located.extend(audit_pyproject_build_system(text, rel_posix))
+        elif surface == "supply_chain" and name_l in ("vercel.json", "netlify.toml"):
+            located.extend(audit_preview_build_config(text, fp.name, rel_posix))
+        else:
+            if surface == "agent":
+                for af in audit_always_on_agent_rule(text, rel_posix):
+                    located.append((1, af))
+                for cf in check_covert_channel(text, rel_posix):
+                    located.append((1, cf))
+            for sf in _scan_single_file(fp, rel_posix, pol):
+                located.append((_extract_line_no(sf), sf))
 
     return [RepoFinding(path=rel_posix, line=max(1, ln), surface=surface, finding=f) for ln, f in located]
 

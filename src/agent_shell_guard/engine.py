@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from agent_shell_guard.covert_channel_guard import check_covert_channel
 from agent_shell_guard.hook_adapter import (
     evaluate_hook_payload_impl,
     extract_hook_command,
@@ -12,6 +13,7 @@ from agent_shell_guard.hook_adapter import (
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.parser_budget import MAX_PARSE_DEPTH, check_command_budget, make_budget_finding
 from agent_shell_guard.policy import discover_policy_path, load_policy
+from agent_shell_guard.pr_build_audit import check_pr_campaign_iocs
 from agent_shell_guard.rules import (
     check_cloud_and_k8s_rules,
     check_database_rules,
@@ -92,6 +94,8 @@ def _collect_raw_findings(
     raw_findings: list[Finding] = []
     uni_findings, cleaned_cmd = inspect_and_normalize_command(cmd)
     raw_findings.extend(uni_findings)
+    raw_findings.extend(check_covert_channel(cmd))
+    raw_findings.extend(f for _, f in check_pr_campaign_iocs(cmd))
 
     def _run_detectors(target_cmd: str) -> tuple[list[Any], dict[str, str]]:
         segs, inl, budget_reasons = parse_command_with_budget(target_cmd, max_depth=MAX_PARSE_DEPTH)
