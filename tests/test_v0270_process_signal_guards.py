@@ -12,10 +12,10 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_proc_rules_registered() -> None:
-    assert __version__ == "0.27.0"
+    assert __version__ == "0.28.0"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert {"ASG-PROC-001", "ASG-PROC-002", "ASG-PROC-003"} <= ids
-    assert len(BUILTIN_RULES) == 58
+    assert len(BUILTIN_RULES) == 59
 
 
 # --- ASG-PROC-001: pgrep -f / pkill -f wrapper self-match ---
@@ -215,7 +215,7 @@ def test_proc_003_zero_fp_on_isolated_or_targeted_tmux(cmd: str) -> None:
 def test_cli_reports_v0270_rules_and_check(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["rules", "--json"]) == 0
     catalog = json.loads(capsys.readouterr().out)
-    assert len(catalog) == 58
+    assert len(catalog) == 59
     ids = {r["rule_id"] for r in catalog}
     assert {"ASG-PROC-001", "ASG-PROC-002", "ASG-PROC-003"} <= ids
 

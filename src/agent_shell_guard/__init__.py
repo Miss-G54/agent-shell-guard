@@ -8,6 +8,10 @@ from agent_shell_guard.engine import (
     load_policy,
 )
 from agent_shell_guard.explain import ExplainTrace, explain_command, format_explain_text
+from agent_shell_guard.html_comment_audit import (
+    audit_html_comment_injections,
+    audit_html_comment_injections_located,
+)
 from agent_shell_guard.mcp_tools_audit import (
     build_mcp_lockfile,
     canonical_tool_digest,
@@ -30,7 +34,7 @@ from agent_shell_guard.strict_allowlist import (
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.27.0"
+__version__ = "0.28.0"
 __all__ = [
     "BUILTIN_STRICT_PROFILES",
     "CI_LINT_TEST_PROFILE",
@@ -49,6 +53,8 @@ __all__ = [
     "Severity",
     "StrictAllowlistProfile",
     "__version__",
+    "audit_html_comment_injections",
+    "audit_html_comment_injections_located",
     "build_mcp_lockfile",
     "canonical_tool_digest",
     "discover_policy_path",

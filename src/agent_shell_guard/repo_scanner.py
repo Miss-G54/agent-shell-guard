@@ -17,6 +17,7 @@ from agent_shell_guard.agent_rule_audit import (
 from agent_shell_guard.cicd_supply_audit import audit_cicd_yaml_located
 from agent_shell_guard.covert_channel_guard import check_covert_channel
 from agent_shell_guard.docker_compose_audit import audit_docker_compose_yaml, is_compose_filename
+from agent_shell_guard.html_comment_audit import audit_html_comment_injections_located
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, Severity
 from agent_shell_guard.pr_build_audit import (
     audit_preview_build_config,
@@ -24,6 +25,7 @@ from agent_shell_guard.pr_build_audit import (
 )
 from agent_shell_guard.skill_extractors import extract_yaml_run_commands
 from agent_shell_guard.skill_scanner import _evaluate_shell_block, _scan_single_file
+from agent_shell_guard.skill_text_audit import detect_offscreen_padding
 from agent_shell_guard.symlink_guard import inspect_symlink_entry
 from agent_shell_guard.unicode_guard import scan_unicode_anomalies
 
@@ -62,6 +64,9 @@ _AGENT_FILES: frozenset[str] = frozenset(
         ".clinerules", "claude.md", "agents.md", "gemini.md", "skill.md",
         "copilot-instructions.md",
     }
+)
+_REPO_DOC_ENTRYPOINTS: frozenset[str] = frozenset(
+    {"readme.md", "contributing.md", "security.md", "code_of_conduct.md", "pull_request_template.md"}
 )
 _GIT_FILES: frozenset[str] = frozenset({".gitmodules", ".gitconfig", "gitconfig", ".gitattributes"})
 _SUPPLY_FILES: frozenset[str] = frozenset(
@@ -222,6 +227,22 @@ def _is_excluded(rel_posix: str, name: str, excludes: Sequence[str]) -> bool:
     return False
 
 
+def _is_repo_doc_entrypoint(rel_posix: str, name: str) -> bool:
+    rel_l = rel_posix.lower()
+    name_l = name.lower()
+    if not name_l.endswith((".md", ".markdown")):
+        return False
+    if "/" not in rel_l and name_l in _REPO_DOC_ENTRYPOINTS:
+        return True
+    if rel_l.startswith(".github/"):
+        sub = rel_l[len(".github/") :]
+        if "/" not in sub and name_l in _REPO_DOC_ENTRYPOINTS:
+            return True
+        if sub.startswith(("issue_template/", "pull_request_template/")):
+            return True
+    return False
+
+
 def _classify_surface(rel_posix: str, name: str) -> str | None:
     rel_l = rel_posix.lower()
     name_l = name.lower()
@@ -245,6 +266,7 @@ def _classify_surface(rel_posix: str, name: str) -> str | None:
         or name_l.endswith(".code-workspace")
         or name_l in _AGENT_FILES
         or ("skills" in parts[:-1] and ext in (".md", ".markdown"))
+        or _is_repo_doc_entrypoint(rel_posix, name)
     ):
         return "agent"
 
@@ -269,7 +291,8 @@ def _extract_line_no(f: Finding) -> int:
 
 def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) -> list[RepoFinding]:
     located: list[tuple[int, Finding]] = []
-    if surface == "agent":
+    is_repo_doc = surface == "agent" and _is_repo_doc_entrypoint(rel_posix, fp.name)
+    if surface == "agent" and not is_repo_doc:
         env_findings, skip_text = audit_agent_file_envelope(fp, rel_posix)
         for ef in env_findings:
             located.append((1, ef))
@@ -282,6 +305,28 @@ def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) ->
         text = fp.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
+
+    if is_repo_doc:
+        for uf in scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_posix):
+            located.append((1, uf))
+        if pad_msg := detect_offscreen_padding(text):
+            located.append(
+                (
+                    1,
+                    Finding(
+                        "ASG-SKILL-001",
+                        Severity.HIGH,
+                        "skill-security",
+                        f"Off-screen {pad_msg} in `{rel_posix}`.",
+                        rel_posix,
+                        "Strip large blank-line or horizontal padding runs concealing directives.",
+                    ),
+                )
+            )
+        located.extend(audit_html_comment_injections_located(text, rel_posix))
+        for cf in check_covert_channel(text, rel_posix):
+            located.append((1, cf))
+        return [RepoFinding(path=rel_posix, line=max(1, ln), surface=surface, finding=f) for ln, f in located]
 
     if surface == "cicd":
         for uf in scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_posix):

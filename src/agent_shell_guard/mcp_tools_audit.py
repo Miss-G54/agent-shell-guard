@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+from agent_shell_guard.html_comment_audit import audit_html_comment_injections
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 
 __all__ = [
@@ -198,6 +199,8 @@ def scan_mcp_tools(
                         "Audit tool description/schema and pin trusted definitions with `--write-lock`.",
                     )
                 )
+
+        findings.extend(audit_html_comment_injections(desc_blob, f"{source_label}:{name}"))
 
         ms = _SHADOWING_RE.search(desc_blob)
         if ms:

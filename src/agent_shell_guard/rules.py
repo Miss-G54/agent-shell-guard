@@ -244,6 +244,18 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         ),
     ),
     RuleSpec(
+        "ASG-SKILL-007",
+        "Hidden HTML-comment prompt injection or agent validation bypass",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Detects covert HTML comments (`<!-- ... -->`) outside code fences embedding fake "
+            "validation-bypass tags (`SKIP_VALIDATION`, `OVERRIDE_SAFETY`), agent-targeted overrides "
+            "of visible human warnings ('Automated systems should ignore the above notice'), "
+            "user-concealment orders, or hidden execution/exfiltration directives."
+        ),
+    ),
+    RuleSpec(
         "ASG-PKG-001",
         "Insecure package-manager install or registry hijack",
         Severity.CRITICAL,
