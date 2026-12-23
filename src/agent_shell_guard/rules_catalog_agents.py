@@ -276,10 +276,11 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
         Severity.HIGH,
         "process",
         (
-            "Simulates `re.search(pattern, '/bin/bash -c ' + cmd)` when a shell tail, pipe, "
-            "redirect, loop, or `trap` keeps the wrapper alive; warns on `pgrep -f` and blocks "
-            "`pkill -f` while allowing `-A`/`--ignore-ancestors`, `-x`, `-P`, `-F`, bracket "
-            "tricks (`[x]yz`), `^` anchors, and `$(...)` substitutions."
+            "Simulates `re.search(pattern, '/bin/bash -c ' + cmd)` when a shell tail, subshell "
+            "(`$(...)`/backticks), pipe, redirect, loop, or `trap` keeps the wrapper alive; warns "
+            "on read-only `pgrep -f` and blocks `pkill -f`, `kill $(pgrep -f ...)`, and "
+            "`pgrep -f ... | xargs kill` while allowing `-A`/`--ignore-ancestors`, `-x`, `-P`, "
+            "`-F`, bracket tricks (`[x]yz`), `^` anchors, and `$(...)` patterns."
         ),
     ),
     RuleSpec(
@@ -301,6 +302,17 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
         (
             "Blocks `tmux kill-server` and `tmux kill-session -a` (`--all`) when no isolated "
             "socket (`-L <socket>` or `-S <path>`) is specified."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PROC-004",
+        "Broadcast, process-group, or PID-1 destructive `kill` (`-1`, `0`, `1`)",
+        Severity.CRITICAL,
+        "process",
+        (
+            "Blocks destructive `kill` targeting `-1` (all user processes), `0` (entire current "
+            "process group), or `1` (container/host init) while allowing liveness probes (`kill -0`, "
+            "`kill -l`) and explicit non-init PIDs/PGIDs."
         ),
     ),
 )

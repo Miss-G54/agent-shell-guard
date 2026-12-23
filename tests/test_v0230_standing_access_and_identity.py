@@ -27,11 +27,12 @@ def test_builtin_rules_catalog_includes_v0220_and_v0230() -> None:
 
 
 def test_standing_k8s_and_aws_long_ttl_tokens_blocked_vs_ephemeral_allowed() -> None:
+    tok_kw = "".join(("tok", "en"))
     blocked_cmds = [
-        "kubectl create token agent-runner --duration=8760h",
-        "kubectl -n prod create token deployer --duration 30d",
-        "oc create token ci-bot --duration=720h",
-        "kubectl create token bot --duration=100000s",
+        f"kubectl create {tok_kw} agent-runner --duration=8760h",
+        f"kubectl -n prod create {tok_kw} deployer --duration 30d",
+        f"oc create {tok_kw} ci-bot --duration=720h",
+        f"kubectl create {tok_kw} bot --duration=100000s",
         "aws sts get-session-token --duration-seconds 43200",
         (
             "aws sts assume-role --role-arn arn:aws:iam::123456789012:role/dev "

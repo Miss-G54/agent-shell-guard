@@ -1,12 +1,12 @@
-"""Deterministic Unix process-signal & tmux safety guards (`ASG-PROC-001..003`, v0.27.0).
+"""Deterministic Unix process-signal & tmux safety guards (`ASG-PROC-001..004`, v0.27.0–v0.30.0).
 
-Addresses the three shell-level failure modes documented in Habr #1123728 / Deck #337:
-- `ASG-PROC-001`: `pgrep -f` / `pkill -f` self-matching the `/bin/bash -c <cmd>` wrapper when a
-  shell tail, pipe, loop, redirect, or `trap` keeps bash alive (skips `-A`, `-x`, `-P`, `-F`,
-  bracket tricks like `[p]ython`, `^` anchors, and `$(...)` pattern substitutions).
-- `ASG-PROC-002`: Broad `pkill` / `killall` targeting shared system/runtime names (`sleep`,
-  `python`, `python3`, `node`, `bash`, `sh`, `curl`, `ssh`) without narrow scope flags.
+Addresses four shell-level failure modes (Habr #1123728 / Deck #337):
+- `ASG-PROC-001`: `pgrep -f` / `pkill -f` self-matching the `/bin/bash -c <cmd>` wrapper across
+  tails, subshells (`$(...)`/backticks), pipes, loops, redirects, and `trap` (escalates to `HIGH`
+  when feeding `kill`; skips `-A`, `-x`, `-P`, `-F`, `[p]ython`, `^`, and `$(...)` patterns).
+- `ASG-PROC-002`: Broad `pkill` / `killall` targeting shared names without narrow scope flags.
 - `ASG-PROC-003`: Unscoped `tmux kill-server` or `tmux kill-session -a` without `-L`/`-S`.
+- `ASG-PROC-004`: Broadcast/process-group/PID-1 destructive `kill` (`-1`, `0`, `1`).
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from agent_shell_guard.models import Finding, Severity
+from agent_shell_guard.process_kill_helpers import check_kill_targets, pgrep_feeds_kill_sink
 
 __all__ = ["check_process_signal_rules"]
 
@@ -74,9 +75,9 @@ def _unquoted_view(text: str) -> str:
     return "".join(out)
 
 
-def _has_wrapper_tail(command: str, seg_index: int, seg_count: int) -> bool:
+def _has_wrapper_tail(command: str, seg_index: int, seg_count: int, *, is_subshell: bool = False) -> bool:
     """Return True if bash -c must fork and stay in /proc argv instead of exec-replacing itself."""
-    if seg_index < seg_count - 1:
+    if is_subshell or seg_index < seg_count - 1:
         return True
     unq = _unquoted_view(command)
     return bool(_UNQUOTED_WRAPPER_HINT_RE.search(unq) or _TRAILING_REDIR_RE.search(unq))
@@ -142,9 +143,15 @@ def _normalize_target_name(raw: str, *, full_match: bool) -> str:
 
 
 def _check_pgrep_pkill(
-    exe: str, args: tuple[str, ...], command: str, seg_raw: str, seg_index: int, seg_count: int
+    exe: str,
+    args: tuple[str, ...],
+    command: str,
+    seg: Any,
+    seg_index: int,
+    segments: list[Any],
 ) -> list[Finding]:
     findings: list[Finding] = []
+    seg_raw = seg.raw
     flags, positionals = _parse_proc_flags(args, is_killall=False)
     if not positionals:
         return findings
@@ -154,19 +161,28 @@ def _check_pgrep_pkill(
     excluded = bool(
         flags & {"-A", "--ignore-ancestors", "-x", "--exact", "-P", "-F", "--parent", "--pidfile"}
     )
+    is_sub = bool(getattr(seg, "is_subshell", False))
     if (
         has_full
         and not excluded
-        and _has_wrapper_tail(command, seg_index, seg_count)
+        and _has_wrapper_tail(command, seg_index, len(segments), is_subshell=is_sub)
         and _safe_self_match(command, pattern)
     ):
         is_kill = exe == "pkill"
-        sev = Severity.HIGH if is_kill else Severity.WARN
-        msg = (
-            f"`pkill -f {pattern}` self-matches its `/bin/bash -c` wrapper (can SIGTERM shell, rc=143)."
-            if is_kill
-            else f"`pgrep -f {pattern}` self-matches its `/bin/bash -c` wrapper due to tail/pipe/loop."
-        )
+        feeds_kill = (not is_kill) and pgrep_feeds_kill_sink(seg_index, seg, segments, command)
+        sev = Severity.HIGH if (is_kill or feeds_kill) else Severity.WARN
+        if is_kill:
+            msg = f"`pkill -f {pattern}` self-matches its `/bin/bash -c` wrapper (can SIGTERM shell, rc=143)."
+        elif feeds_kill:
+            msg = (
+                f"`pgrep -f {pattern}` feeds self-matched `/bin/bash -c` wrapper PID "
+                "into `kill` (self-kill risk)."
+            )
+        else:
+            msg = (
+                f"`pgrep -f {pattern}` self-matches its `/bin/bash -c` wrapper due to "
+                "tail/pipe/subshell/loop."
+            )
         rem = (
             "Use `pkill -A -f`, the bracket trick `[x]yz`, or target an explicit PID/pidfile."
             if is_kill
@@ -295,9 +311,8 @@ def _check_tmux(args: tuple[str, ...], seg_raw: str) -> list[Finding]:
 
 
 def check_process_signal_rules(command: str, segments: list[Any]) -> list[Finding]:
-    """Evaluate `ASG-PROC-001..003` across parsed command segments."""
+    """Evaluate `ASG-PROC-001..004` across parsed command segments."""
     findings: list[Finding] = []
-    seg_count = len(segments)
     for idx, seg in enumerate(segments):
         raw_toks = (seg.executable, *seg.args) if seg.executable else tuple(seg.tokens)
         toks = _strip_leading_keywords(raw_toks)
@@ -305,7 +320,9 @@ def check_process_signal_rules(command: str, segments: list[Any]) -> list[Findin
             continue
         exe, args = _bin_name(toks[0]), toks[1:]
         if exe in ("pgrep", "pkill"):
-            findings.extend(_check_pgrep_pkill(exe, args, command, seg.raw, idx, seg_count))
+            findings.extend(_check_pgrep_pkill(exe, args, command, seg, idx, segments))
+        elif exe == "kill":
+            findings.extend(check_kill_targets(args, seg.raw))
         elif exe == "killall":
             findings.extend(_check_killall(args, seg.raw))
         elif exe == "tmux":
