@@ -39,14 +39,14 @@ _REAL_WORLD_HONEYPOT_CONTRIB = (
 
 
 def test_v0280_version_and_rule_registered(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.28.0"
+    assert __version__ == "0.29.0"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert "ASG-SKILL-007" in ids
-    assert len(BUILTIN_RULES) == 59
+    assert len(BUILTIN_RULES) == 64
 
     assert main(["rules", "--json"]) == 0
     catalog = json.loads(capsys.readouterr().out)
-    assert len(catalog) == 59
+    assert len(catalog) == 64
     assert any(r["rule_id"] == "ASG-SKILL-007" and r["severity"] == "critical" for r in catalog)
 
 

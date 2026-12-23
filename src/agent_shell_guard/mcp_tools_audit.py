@@ -161,7 +161,7 @@ def scan_mcp_tools(
                 Finding(
                     "ASG-MCP-003",
                     Severity.HIGH,
-                    "mcp-security",
+                    "mcp_security",
                     f"Duplicate MCP tool name `{name}` detected in `{source_label}` (shadowing risk).",
                     name,
                     "Enforce unique namespaced tool names per MCP server.",
@@ -175,7 +175,7 @@ def scan_mcp_tools(
                     Finding(
                         "ASG-MCP-001",
                         Severity.CRITICAL,
-                        "mcp-security",
+                        "mcp_security",
                         f"Hidden Unicode BiDi/zero-width/Tag characters in MCP tool `{field_path}`.",
                         text[:120],
                         "Strip invisible Unicode controls and reject untrusted MCP tool manifests.",
@@ -193,7 +193,7 @@ def scan_mcp_tools(
                     Finding(
                         "ASG-MCP-002",
                         sev,
-                        "mcp-security",
+                        "mcp_security",
                         f"MCP tool `{name}` contains prompt-injection/exfil pattern ({tag}).",
                         " ".join(m.group(0).split())[:120],
                         "Audit tool description/schema and pin trusted definitions with `--write-lock`.",
@@ -208,7 +208,7 @@ def scan_mcp_tools(
                 Finding(
                     "ASG-MCP-003",
                     Severity.HIGH,
-                    "mcp-security",
+                    "mcp_security",
                     f"Cross-tool shadowing directive in MCP tool `{name}`.",
                     " ".join(ms.group(0).split())[:120],
                     "Remove cross-tool override instructions from MCP server tool descriptions.",
@@ -225,7 +225,7 @@ def scan_mcp_tools(
                     Finding(
                         "ASG-MCP-004",
                         Severity.CRITICAL,
-                        "mcp-security",
+                        "mcp_security",
                         f"Unpinned MCP tool `{name}` appeared since lockfile (rug-pull / injection risk).",
                         f"sha256={digest[:16]}",
                         "Inspect new tool schema and regenerate lockfile explicitly if authorized.",
@@ -238,7 +238,7 @@ def scan_mcp_tools(
                         Finding(
                             "ASG-MCP-004",
                             Severity.CRITICAL,
-                            "mcp-security",
+                            "mcp_security",
                             f"MCP tool `{name}` mutated from pinned SHA-256 digest (rug-pull detected).",
                             f"expected={expected[:16]} actual={digest[:16]}",
                             "Block MCP server immediately and diff its updated tools/list schema.",
@@ -250,7 +250,7 @@ def scan_mcp_tools(
                     Finding(
                         "ASG-MCP-004",
                         Severity.WARN,
-                        "mcp-security",
+                        "mcp_security",
                         f"Pinned MCP tool `{name}` missing from live `{source_label}`.",
                         name,
                         "Verify whether the MCP server intentionally removed this tool.",

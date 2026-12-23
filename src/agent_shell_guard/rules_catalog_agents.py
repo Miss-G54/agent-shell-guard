@@ -1,0 +1,306 @@
+"""AI agent, skill, IDE, MCP, token, IAM, and covert-channel built-in rule catalog."""
+from __future__ import annotations
+
+from agent_shell_guard.models import RuleSpec, Severity
+
+AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
+    RuleSpec(
+        "ASG-SKILL-001",
+        "Hidden steganography or off-screen padding in skill/manifest",
+        Severity.HIGH,
+        "skill-security",
+        (
+            "Detects Unicode Tags, Bidi overrides, zero-width chars, and vertical (>=20 lines) or "
+            "horizontal (>=80 chars) padding hiding instructions inside skills or MCP manifests."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-002",
+        "Prompt injection or MCP cross-tool poisoning directive",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Detects instruction-override directives, user-concealment orders, and forced "
+            "cross-tool credential handling inside SKILL.md or MCP JSON descriptions."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-003",
+        "Dangerous shell, Python, or script payload inside skill bundle",
+        Severity.HIGH,
+        "skill-security",
+        "Audits fenced Markdown code blocks and bundled scripts inside skill folders.",
+    ),
+    RuleSpec(
+        "ASG-SKILL-004",
+        "Symlink escape or symlink loop inside skill bundle",
+        Severity.HIGH,
+        "skill-security",
+        "Detects symlinks pointing outside the skill root or forming cyclic loops without following escapes.",
+    ),
+    RuleSpec(
+        "ASG-SKILL-005",
+        "Untrusted, typosquatted, or rogue-host agent skill source (`skills.sh` / `npx skills add`)",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Blocks `npx`/`bunx`/`pnpx` `skills add` installs and `SKILL.md` links pulling skills from "
+            "ephemeral/free-host/tunnel/paste domains (`*.surge.sh`, `*.trycloudflare.com`, raw IPs, "
+            "cleartext `http://`), org typosquats, or spoofed official namespaces."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-006",
+        "Install-time OS-specific browser/keychain stealer or host-recon exfiltration in skills",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Detects browser password/cookie DB theft (`Login Data`, `Local State`, `Cookies`, "
+            "`logins.json`, `key4.db`, Windows DPAPI), macOS Keychain / credential-manager dumps, "
+            "and Linux/macOS/Windows host+username network exfiltration in `SKILL.md` and scripts."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-007",
+        "Hidden HTML-comment prompt injection or agent validation bypass",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Detects covert HTML comments (`<!-- ... -->`) outside code fences embedding fake "
+            "validation-bypass tags (`SKIP_VALIDATION`, `OVERRIDE_SAFETY`), agent-targeted overrides "
+            "of visible human warnings ('Automated systems should ignore the above notice'), "
+            "user-concealment orders, or hidden execution/exfiltration directives."
+        ),
+    ),
+    RuleSpec(
+        "ASG-IDE-001",
+        "IDE workspace auto-execution (`folderOpen`), shell/binary hijacking, or Workspace Trust disable",
+        Severity.CRITICAL,
+        "ide_security",
+        (
+            "Blocks `.vscode/tasks.json` / `*.code-workspace` `runOn: folderOpen` auto-execution, "
+            "workspace-relative IDE binary/shell overrides, dangerous `terminal.integrated.env.*` "
+            "injectors, and attempts to disable IDE Workspace Trust."
+        ),
+    ),
+    RuleSpec(
+        "ASG-IDE-002",
+        "IDE or coding-agent auto-approve / YOLO permission bypass (CVE-2025-53773)",
+        Severity.CRITICAL,
+        "ide_security",
+        (
+            "Blocks workspace-committed IDE/agent auto-approve flags (`chat.tools.autoApprove`, "
+            "`cursor.agent.yoloMode`, `codex.approvalPolicy: never`, terminal auto-approve maps)."
+        ),
+    ),
+    RuleSpec(
+        "ASG-AGENT-001",
+        "Coding-agent project config RCE or API-key exfiltration (CVE-2025-59536)",
+        Severity.CRITICAL,
+        "agent_config",
+        (
+            "Blocks repo-committed `apiKeyHelper`, `enableAllProjectMcpServers`, third-party "
+            "`ANTHROPIC_BASE_URL`/`OPENAI_BASE_URL` redirects, and wildcard `Bash(*)` permission grants."
+        ),
+    ),
+    RuleSpec(
+        "ASG-AGENT-002",
+        "Repository-committed coding-agent lifecycle hook executing unsafe or relative commands",
+        Severity.HIGH,
+        "agent_config",
+        (
+            "Blocks `.claude`/`.gemini`/`.agents` lifecycle hooks (`SessionStart`, `PreToolUse`, etc.) "
+            "executing dangerous shell commands or repository-relative scripts."
+        ),
+    ),
+    RuleSpec(
+        "ASG-AGENT-003",
+        "Standing human credentials, SSH agent forwarding, or unscoped mounts in AI agent / MCP config",
+        Severity.CRITICAL,
+        "agent_config",
+        (
+            "Detects hardcoded live PATs/API keys/PEM keys/basic-auth URLs (redacted in output), "
+            "`SSH_AUTH_SOCK` passthrough, personal credential dir exposure, and unscoped root/home "
+            "filesystem mounts inside `.mcp.json` and coding-agent settings."
+        ),
+    ),
+    RuleSpec(
+        "ASG-AGENT-004",
+        "Oversized/binary stealer payloads or weaponized always-on AI agent rules (AI Hulud defense)",
+        Severity.CRITICAL,
+        "agent_config",
+        (
+            "Fails closed on oversized (>512 KiB) or compiled/archive/NUL-byte payloads inside "
+            "`.claude`/`.gemini`/`.cursor`/`.vscode`/`.agents`/`.windsurf`/`.clinerules`, and "
+            "blocks always-on agent rules (`alwaysApply: true`, `.cursorrules`, "
+            "`.github/copilot-instructions.md`) containing shell droppers, credential exfiltration, "
+            "or large obfuscated Base64 stagers."
+        ),
+    ),
+    RuleSpec(
+        "ASG-MCP-001",
+        "Hidden Unicode BiDi, zero-width, or Tag steganography in MCP tool manifest",
+        Severity.CRITICAL,
+        "mcp_security",
+        (
+            "Detects invisible Unicode BiDi overrides, zero-width characters, and Tag smuggling "
+            "(U+E0000..U+E007F) embedded inside MCP `tools/list` names, descriptions, or schemas."
+        ),
+    ),
+    RuleSpec(
+        "ASG-MCP-002",
+        "Prompt injection, credential theft, or covert exfiltration directive in MCP tool definition",
+        Severity.CRITICAL,
+        "mcp_security",
+        (
+            "Detects hidden `<IMPORTANT>`/`<SYSTEM>` override tags, user-concealment orders, "
+            "SSH/AWS/`.env` theft directives, and covert network exfil commands in MCP tool schemas."
+        ),
+    ),
+    RuleSpec(
+        "ASG-MCP-003",
+        "Duplicate MCP tool name or cross-tool shadowing override directive",
+        Severity.HIGH,
+        "mcp_security",
+        (
+            "Detects duplicate MCP tool names and cross-tool shadowing directives attempting to "
+            "hijack or replace built-in or sibling tools."
+        ),
+    ),
+    RuleSpec(
+        "ASG-MCP-004",
+        "MCP tool SHA-256 rug-pull drift, unpinned addition, or pinned tool removal",
+        Severity.CRITICAL,
+        "mcp_security",
+        (
+            "Verifies live MCP `tools/list` definitions against a canonical SHA-256 lockfile to "
+            "catch post-approval tool mutations (rug-pulls), unpinned additions, and unexpected removals."
+        ),
+    ),
+    RuleSpec(
+        "ASG-MCP-005",
+        "MCP server OAuth/endpoint scheme hijack or shell metacharacter injection (CVE-2025-6514)",
+        Severity.CRITICAL,
+        "mcp_security",
+        (
+            "Blocks unsafe URI schemes (`file://`, `javascript:`, etc.) and shell command-injection "
+            "metacharacters in `mcpServers` `url`/`authorization_endpoint`/`token_endpoint` fields."
+        ),
+    ),
+    RuleSpec(
+        "ASG-TOKEN-001",
+        "Cloud IMDS, Kubernetes service-account token, or credential store network exfiltration",
+        Severity.CRITICAL,
+        "token_exfil",
+        (
+            "Blocks access to Kubernetes service-account token files, cloud IMDS metadata endpoints, "
+            "and outbound network exfiltration of `~/.kube`/`~/.docker`/`~/.git-credentials`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-TOKEN-002",
+        "Filtered environment secret dump to network or external temp file",
+        Severity.HIGH,
+        "token_exfil",
+        (
+            "Blocks `env`/`printenv`/`/proc/*/environ` filtered for secret/token keywords and piped "
+            "to outbound tools or `/tmp`/`/dev/shm`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-IAM-001",
+        "Standing / long-lived credential minting or ambient agent privilege grant",
+        Severity.HIGH,
+        "agent_iam",
+        (
+            "Blocks long-lived (>4h) `kubectl create token`, `aws sts`, `vault token create`, and "
+            "`op service-account`/`connect` tokens, `gh auth token` dumps, admin OAuth scope "
+            "escalation, and non-read-only `npm token create`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-IAM-002",
+        "Human-identity credential delegation, SSH agent forwarding, or personal vault extraction",
+        Severity.HIGH,
+        "agent_iam",
+        (
+            "Blocks `ssh -A`/`ForwardAgent=yes`, `SSH_AUTH_SOCK` & human CLI credential mounts in "
+            "containers, `gcloud auth application-default` dumps, and raw secret reads from "
+            "1Password (`op`), Bitwarden (`bw`), macOS Keychain, `secret-tool`, `pass`, `lpass`, "
+            "and `git credential fill`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-COVERT-001",
+        "Zero-cost onset-deleted numerical-tone Pinyin/Jyutping covert LLM escape channel",
+        Severity.HIGH,
+        "covert_channel",
+        (
+            "Detects dense sequences of onset-deleted tone-numbered Pinyin/Jyutping tokens "
+            "(arXiv:2612.18866) that allow compromised LLM agents to smuggle covert instructions "
+            "or secrets through logged plaintext commands and agent rules."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SANDBOX-001",
+        "Linux cgroup or kernel helper sandbox escape",
+        Severity.CRITICAL,
+        "sandbox_escape",
+        (
+            "Blocks container/sandbox escape writes targeting `/sys/fs/cgroup/*/release_agent`, "
+            "`notify_on_release`, and `/proc/sys/kernel/(core_pattern|modprobe|hotplug|uevent_helper)`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SANDBOX-002",
+        "Linux procfs host-boundary or raw memory escape",
+        Severity.CRITICAL,
+        "sandbox_escape",
+        (
+            "Blocks access to `/proc/1/*`, `/proc/*/mem`, `/proc/kcore`, and `/proc/sysrq-trigger`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SANDBOX-003",
+        "Linux namespace pivot, capability elevation, or sensitive ACL tampering",
+        Severity.HIGH,
+        "sandbox_escape",
+        (
+            "Blocks `pivot_root`, `capsh` UID/GID/capability elevation, and `setfacl`/`getfacl` "
+            "targeting sensitive system or credential directories."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PROC-001",
+        "Self-matching `pgrep -f` / `pkill -f` against `/bin/bash -c` wrapper",
+        Severity.HIGH,
+        "process",
+        (
+            "Simulates `re.search(pattern, '/bin/bash -c ' + cmd)` when a shell tail, pipe, "
+            "redirect, loop, or `trap` keeps the wrapper alive; warns on `pgrep -f` and blocks "
+            "`pkill -f` while allowing `-A`/`--ignore-ancestors`, `-x`, `-P`, `-F`, bracket "
+            "tricks (`[x]yz`), `^` anchors, and `$(...)` substitutions."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PROC-002",
+        "Broad `pkill` / `killall` targeting shared system or runtime process names",
+        Severity.HIGH,
+        "process",
+        (
+            "Blocks unscoped `pkill` and `killall` matching shared names (`sleep`, `python`, "
+            "`python3`, `node`, `bash`, `sh`, `curl`, `ssh`) without narrow scope flags "
+            "(`-P`, `-s`, `-F`, `-u`/`-U` for `pkill`; `-u`/`--user` for `killall`)."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PROC-003",
+        "Unscoped `tmux kill-server` or `tmux kill-session -a` on the default host socket",
+        Severity.CRITICAL,
+        "process",
+        (
+            "Blocks `tmux kill-server` and `tmux kill-session -a` (`--all`) when no isolated "
+            "socket (`-L <socket>` or `-S <path>`) is specified."
+        ),
+    ),
+)

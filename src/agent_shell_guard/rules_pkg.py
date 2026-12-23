@@ -1,7 +1,8 @@
-"""Package-manager supply-chain execution guards (`ASG-PKG-001`, `ASG-PKG-002`)."""
+"""Package-manager supply-chain execution guards (`ASG-PKG-001`, `ASG-PKG-002`, `ASG-PKG-005`)."""
 from __future__ import annotations
 
 from agent_shell_guard.cicd_supply_audit import check_pkg_install_hooks_and_publish
+from agent_shell_guard.ephemeral_runtime_audit import check_ephemeral_remote_script
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.pkg_supply_helpers import (
     ARCHIVE_EXTS,
@@ -68,7 +69,11 @@ def check_package_supply_chain(segments: list[ParsedSegment]) -> list[Finding]:
             findings.extend(eco_hits)
             continue
 
-        is_direct_runner = prog in ("npx", "bunx", "uvx")
+        ephemeral_hits, handled_script_url = check_ephemeral_remote_script(prog, args, seg.raw)
+        if ephemeral_hits:
+            findings.extend(ephemeral_hits)
+
+        is_direct_runner = prog in ("npx", "pnpx", "bunx", "uvx")
         if not is_direct_runner and not _has_install_subcmd(args):
             continue
 
@@ -158,6 +163,9 @@ def check_package_supply_chain(segments: list[ParsedSegment]) -> list[Finding]:
                 continue
 
             candidate_raw = val if (flag in URL_VALUE_FLAGS and val) else tok
+            if handled_script_url and candidate_raw == handled_script_url:
+                i += 1
+                continue
             candidate = _extract_pkg_url(candidate_raw)
             if candidate:
                 if is_cleartext_remote(candidate) or is_raw_ip_remote(candidate):

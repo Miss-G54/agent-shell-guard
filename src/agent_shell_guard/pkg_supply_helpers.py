@@ -12,8 +12,8 @@ from agent_shell_guard.tokenizer import ParsedSegment
 LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 PKG_MANAGERS = frozenset(
     {
-        "pip", "pip3", "pipx", "uv", "uvx", "npm", "npx", "pnpm", "yarn", "bun", "bunx",
-        "cargo", "go", "poetry", "pdm", "gem", "composer", "conda", "mamba", "apt", "apt-get",
+        "pip", "pip3", "pipx", "uv", "uvx", "npm", "npx", "pnpm", "pnpx", "yarn", "bun", "bunx",
+        "deno", "cargo", "go", "poetry", "pdm", "gem", "composer", "conda", "mamba", "apt", "apt-get",
     }
 )
 INSTALL_SUBCMDS = frozenset(

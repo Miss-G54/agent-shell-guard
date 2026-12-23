@@ -12,10 +12,10 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0260_version_and_rules_registered(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.28.0"
+    assert __version__ == "0.29.0"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert {"ASG-SKILL-005", "ASG-SKILL-006"} <= ids
-    assert len(BUILTIN_RULES) == 59
+    assert len(BUILTIN_RULES) == 64
 
     assert main(["rules", "--json"]) == 0
     exported = {r["rule_id"] for r in json.loads(capsys.readouterr().out)}
