@@ -555,6 +555,39 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "or custom underscore build backends that execute arbitrary Python during `pip install`."
         ),
     ),
+    RuleSpec(
+        "ASG-PROC-001",
+        "Self-matching `pgrep -f` / `pkill -f` against `/bin/bash -c` wrapper",
+        Severity.HIGH,
+        "process",
+        (
+            "Simulates `re.search(pattern, '/bin/bash -c ' + cmd)` when a shell tail, pipe, "
+            "redirect, loop, or `trap` keeps the wrapper alive; warns on `pgrep -f` and blocks "
+            "`pkill -f` while allowing `-A`/`--ignore-ancestors`, `-x`, `-P`, `-F`, bracket "
+            "tricks (`[x]yz`), `^` anchors, and `$(...)` substitutions."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PROC-002",
+        "Broad `pkill` / `killall` targeting shared system or runtime process names",
+        Severity.HIGH,
+        "process",
+        (
+            "Blocks unscoped `pkill` and `killall` matching shared names (`sleep`, `python`, "
+            "`python3`, `node`, `bash`, `sh`, `curl`, `ssh`) without narrow scope flags "
+            "(`-P`, `-s`, `-F`, `-u`/`-U` for `pkill`; `-u`/`--user` for `killall`)."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PROC-003",
+        "Unscoped `tmux kill-server` or `tmux kill-session -a` on the default host socket",
+        Severity.CRITICAL,
+        "process",
+        (
+            "Blocks `tmux kill-server` and `tmux kill-session -a` (`--all`) when no isolated "
+            "socket (`-L <socket>` or `-S <path>`) is specified."
+        ),
+    ),
 )
 
 __all__ = [

@@ -10,10 +10,10 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_rule_registered() -> None:
-    assert __version__ == "0.26.0"
+    assert __version__ == "0.27.0"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert "ASG-AGENT-004" in ids
-    assert len(BUILTIN_RULES) == 55
+    assert len(BUILTIN_RULES) == 58
 
 
 def test_blocks_ai_hulud_oversized_stealer_in_agent_dir(tmp_path: Path) -> None:

@@ -30,7 +30,7 @@ from agent_shell_guard.strict_allowlist import (
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.26.0"
+__version__ = "0.27.0"
 __all__ = [
     "BUILTIN_STRICT_PROFILES",
     "CI_LINT_TEST_PROFILE",

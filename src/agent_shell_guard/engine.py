@@ -14,6 +14,7 @@ from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult
 from agent_shell_guard.parser_budget import MAX_PARSE_DEPTH, check_command_budget, make_budget_finding
 from agent_shell_guard.policy import discover_policy_path, load_policy
 from agent_shell_guard.pr_build_audit import check_pr_campaign_iocs
+from agent_shell_guard.process_signal_audit import check_process_signal_rules
 from agent_shell_guard.rules import (
     check_cloud_and_k8s_rules,
     check_database_rules,
@@ -119,6 +120,7 @@ def _collect_raw_findings(
         raw_findings.extend(check_agent_identity_rules(segs))
         raw_findings.extend(check_skill_install_command(segs))
         raw_findings.extend(check_skill_stealer_command(target_cmd, segs))
+        raw_findings.extend(check_process_signal_rules(target_cmd, segs))
         return segs, inl
 
     segments, inline_files = _run_detectors(cmd)
