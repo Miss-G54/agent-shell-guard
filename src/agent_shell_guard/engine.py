@@ -37,6 +37,10 @@ from agent_shell_guard.script_inspector import (
     collect_referenced_scripts,
     is_protected_guard_path,
 )
+from agent_shell_guard.skill_supply_audit import (
+    check_skill_install_command,
+    check_skill_stealer_command,
+)
 from agent_shell_guard.tokenizer import parse_command_with_budget
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
@@ -113,6 +117,8 @@ def _collect_raw_findings(
         raw_findings.extend(check_sandbox_escape_rules(target_cmd, segs))
         raw_findings.extend(check_token_scope_rules(target_cmd, segs))
         raw_findings.extend(check_agent_identity_rules(segs))
+        raw_findings.extend(check_skill_install_command(segs))
+        raw_findings.extend(check_skill_stealer_command(target_cmd, segs))
         return segs, inl
 
     segments, inline_files = _run_detectors(cmd)

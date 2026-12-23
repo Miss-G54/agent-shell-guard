@@ -32,6 +32,10 @@ from agent_shell_guard.skill_extractors import (
     extract_mcp_text_fields,
     extract_yaml_run_commands,
 )
+from agent_shell_guard.skill_supply_audit import (
+    audit_skill_script_stealer,
+    audit_skill_supply_chain_doc,
+)
 from agent_shell_guard.skill_text_audit import (
     detect_offscreen_padding,
     inspect_prompt_poisoning,
@@ -106,9 +110,10 @@ def _evaluate_shell_block(
     for sf in res.findings:
         if sf.severity in (Severity.HIGH, Severity.CRITICAL):
             title_prefix = f"{prefix} " if prefix else ""
+            rule_id = sf.rule_id if sf.rule_id in ("ASG-SKILL-005", "ASG-SKILL-006") else "ASG-SKILL-003"
             findings.append(
                 Finding(
-                    "ASG-SKILL-003",
+                    rule_id,
                     sf.severity,
                     "skill-security",
                     f"{title_prefix}triggers {sf.rule_id} in `{rel_label}`: {sf.message}",
@@ -167,6 +172,7 @@ def _scan_markdown_or_text(
             )
         )
     findings.extend(inspect_prompt_poisoning(text, rel_label))
+    findings.extend(audit_skill_supply_chain_doc(text, rel_label))
 
     for lang, body in extract_fenced_blocks(text):
         stripped = body.strip()
@@ -312,13 +318,16 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
     if ext == ".py":
         findings.extend(_wrap_python_findings(text, rel_label, rel_label, pol, embedded=False))
         findings.extend(audit_sleeper_gate(text, rel_label))
+        findings.extend(audit_skill_script_stealer(text, rel_label))
     elif ext in {".sh", ".bash", ".zsh", ".ps1"}:
         findings.extend(_evaluate_shell_block(text, rel_label, pol, fp.parent))
+        findings.extend(audit_skill_script_stealer(text, rel_label))
     elif ext in _EXT_TO_INLINE_BIN:
         findings.extend(
             _wrap_inline_findings(_EXT_TO_INLINE_BIN[ext], text, rel_label, pol, f"Script `{ext}`")
         )
         findings.extend(audit_sleeper_gate(text, rel_label))
+        findings.extend(audit_skill_script_stealer(text, rel_label))
     elif not ext:
         kind = detect_shebang_kind(text)
         if kind == "shell":

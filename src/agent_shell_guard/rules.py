@@ -222,6 +222,28 @@ BUILTIN_RULES: tuple[RuleSpec, ...] = (
         "Detects symlinks pointing outside the skill root or forming cyclic loops without following escapes.",
     ),
     RuleSpec(
+        "ASG-SKILL-005",
+        "Untrusted, typosquatted, or rogue-host agent skill source (`skills.sh` / `npx skills add`)",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Blocks `npx`/`bunx`/`pnpx` `skills add` installs and `SKILL.md` links pulling skills from "
+            "ephemeral/free-host/tunnel/paste domains (`*.surge.sh`, `*.trycloudflare.com`, raw IPs, "
+            "cleartext `http://`), org typosquats, or spoofed official namespaces."
+        ),
+    ),
+    RuleSpec(
+        "ASG-SKILL-006",
+        "Install-time OS-specific browser/keychain stealer or host-recon exfiltration in skills",
+        Severity.CRITICAL,
+        "skill-security",
+        (
+            "Detects browser password/cookie DB theft (`Login Data`, `Local State`, `Cookies`, "
+            "`logins.json`, `key4.db`, Windows DPAPI), macOS Keychain / credential-manager dumps, "
+            "and Linux/macOS/Windows host+username network exfiltration in `SKILL.md` and scripts."
+        ),
+    ),
+    RuleSpec(
         "ASG-PKG-001",
         "Insecure package-manager install or registry hijack",
         Severity.CRITICAL,
