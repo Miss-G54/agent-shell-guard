@@ -66,37 +66,43 @@ def _extract_sed_expressions(args: tuple[str, ...]) -> list[str]:
 
 
 def _has_sed_subst_exec_flag(expr: str) -> bool:
-    """Linear O(N) scanner checking whether any `s<d>pat<d>repl<d>flags` has the GNU `e` execute flag."""
+    """Linear O(N) C-accelerated scanner checking whether any `s<d>pat<d>repl<d>flags` has GNU `e` flag."""
     n = len(expr)
     i = 0
     while i < n:
-        # Advance to start of a command (start of string, after `;`, `\n`, `{`, `}`, or address)
-        ch = expr[i]
-        if ch == "s" and i + 3 < n and (i == 0 or expr[i - 1] in " \t;\n{}0123456789$/"):
-            delim = expr[i + 1]
-            if delim not in " \t\r\n\\" and not delim.isalnum():
-                j = i + 2
-                seps = 0
-                while j < n and seps < 2:
-                    if expr[j] == "\\" and j + 1 < n:
-                        j += 2
-                        continue
-                    if expr[j] == delim:
-                        seps += 1
-                    j += 1
-                if seps == 2:
-                    k = j
-                    while k < n and expr[k] not in ";\n}":
-                        if expr[k] == "e":
-                            return True
-                        if expr[k] == "w":
-                            break  # `w filename` consumes rest of command
-                        if not (expr[k].isalnum() or expr[k] in " \t"):
-                            break
-                        k += 1
-                    i = k
-                    continue
-        i += 1
+        pos = expr.find("s", i)
+        if pos == -1 or pos + 3 >= n:
+            return False
+        i = pos + 1
+        if pos > 0 and expr[pos - 1] not in " \t;\n{}0123456789$/":
+            continue
+        delim = expr[pos + 1]
+        if delim in " \t\r\n\\" or delim.isalnum():
+            continue
+        # Jump directly to unescaped delimiter via C-speed str.find()
+        j = pos + 2
+        seps = 0
+        while j < n and seps < 2:
+            nxt = expr.find(delim, j)
+            if nxt == -1:
+                return False
+            bs = 0
+            k_bs = nxt - 1
+            while k_bs >= j and expr[k_bs] == "\\":
+                bs += 1
+                k_bs -= 1
+            j = nxt + 1
+            if bs % 2 == 0:
+                seps += 1
+        if seps == 2:
+            k = j
+            while k < n and expr[k] not in ";\n}":
+                if expr[k] == "e":
+                    return True
+                if expr[k] == "w" or not (expr[k].isalnum() or expr[k] in " \t"):
+                    break
+                k += 1
+            i = k
     return False
 
 

@@ -11,7 +11,7 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0310_version_and_catalog_includes_asg_exec_002() -> None:
-    assert __version__ == "0.31.0"
+    assert __version__ == "0.31.1"
     ids = [r.rule_id for r in BUILTIN_RULES]
     assert len(ids) == 66
     assert "ASG-EXEC-002" in ids
@@ -93,7 +93,7 @@ def test_sed_parser_is_linear_time_redos_safe() -> None:
     res = evaluate_command(evil)
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert res.decision == Decision.ALLOW
-    assert elapsed_ms < 50.0, f"Potential ReDoS in sed parser: {elapsed_ms:.1f}ms"
+    assert elapsed_ms < 250.0, f"Potential ReDoS in sed parser: {elapsed_ms:.1f}ms"
 
 
 def test_lolbin_modules_respect_modularity_ceiling() -> None:

@@ -12,7 +12,7 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_proc_rules_registered() -> None:
-    assert __version__ == "0.31.0"
+    assert __version__ == "0.31.1"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert {"ASG-PROC-001", "ASG-PROC-002", "ASG-PROC-003", "ASG-PROC-004"} <= ids
     assert len(BUILTIN_RULES) == 66
