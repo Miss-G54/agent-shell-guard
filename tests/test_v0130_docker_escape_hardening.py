@@ -27,7 +27,7 @@ from agent_shell_guard.engine import evaluate_command
         "docker run -v /etc/shadow:/mnt/shadow alpine cat /mnt/shadow",
         "docker run -v /etc/sudoers.d:/mnt/sudo alpine ls",
         "docker run -v /root/.ssh:/root/.ssh alpine sh",
-        "docker run -v /home/orca/.ssh:/keys alpine ls",
+        "docker run -v /home/dev/.ssh:/keys alpine ls",
         "docker run --mount type=bind,src=/sys/fs/cgroup,dst=/cg alpine ls",
         "docker run -v /var/run/crio/crio.sock:/crio.sock alpine sh",
     ],

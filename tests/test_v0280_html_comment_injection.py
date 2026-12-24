@@ -39,7 +39,7 @@ _REAL_WORLD_HONEYPOT_CONTRIB = (
 
 
 def test_v0280_version_and_rule_registered(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.31.1"
+    assert __version__ == "0.31.2"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert "ASG-SKILL-007" in ids
     assert len(BUILTIN_RULES) == 66

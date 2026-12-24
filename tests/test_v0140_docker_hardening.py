@@ -12,7 +12,7 @@ from agent_shell_guard.engine import evaluate_command
     [
         ("docker run -v/:/host alpine sh", "ASG-DOCKER-004"),
         ("docker run -v~/.aws:/root/.aws alpine sh", "ASG-DOCKER-004"),
-        ("docker run -v /home/orca/.kube:/keys alpine sh", "ASG-DOCKER-004"),
+        ("docker run -v /home/dev/.kube:/keys alpine sh", "ASG-DOCKER-004"),
         ("podman run --device=/dev/sda1:/dev/sda1 alpine sh", "ASG-DOCKER-004"),
         ("docker run --device /dev/mem alpine dd", "ASG-DOCKER-004"),
         ("docker run --security-opt label:type:spc_t alpine sh", "ASG-DOCKER-004"),

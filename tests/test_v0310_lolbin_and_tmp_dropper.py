@@ -11,7 +11,7 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0310_version_and_catalog_includes_asg_exec_002() -> None:
-    assert __version__ == "0.31.1"
+    assert __version__ == "0.31.2"
     ids = [r.rule_id for r in BUILTIN_RULES]
     assert len(ids) == 66
     assert "ASG-EXEC-002" in ids
@@ -97,7 +97,7 @@ def test_sed_parser_is_linear_time_redos_safe() -> None:
 
 
 def test_lolbin_modules_respect_modularity_ceiling() -> None:
-    src = Path("/srv/projects/Miss-G54/agent-shell-guard/src/agent_shell_guard")
+    src = Path(__file__).resolve().parents[1] / "src" / "agent_shell_guard"
     for fname in ("rules_lolbin_wipe.py", "lolbin_exec_helpers.py"):
         lines = len((src / fname).read_text(encoding="utf-8").splitlines())
         assert lines <= 350, f"{fname} exceeded 350L ({lines}L)"
