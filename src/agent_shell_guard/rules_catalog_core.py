@@ -103,6 +103,16 @@ CORE_BUILTIN_RULES: tuple[RuleSpec, ...] = (
         ),
     ),
     RuleSpec(
+        "ASG-EXEC-002",
+        "World-writable temp/RAM dropper execution",
+        Severity.CRITICAL,
+        "execution",
+        (
+            "Blocks direct execution of binaries/scripts staged in `/tmp/`, `/var/tmp/`, or `/dev/shm/`, "
+            "hidden temp dotfiles via shells/interpreters, and `chmod +x /tmp/... && ...` dropper chains."
+        ),
+    ),
+    RuleSpec(
         "ASG-NET-001",
         "Remote script pipe-to-shell or obfuscated execution",
         Severity.CRITICAL,
