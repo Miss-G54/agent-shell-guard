@@ -43,7 +43,12 @@ _WIN_RUN_KEY_RE = re.compile(
 )
 _DEV_NET_RE = re.compile(r"/dev/(?:tcp|udp)/([^/\s'\"|;&<>]+)/\d+", re.IGNORECASE)
 _LOCAL_REVSHELL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
-_SOCAT_NET_RE = re.compile(r"\b(?:tcp|tcp4|tcp6|udp|udp4|udp6|openssl|ssl|socks4|proxy):", re.I)
+_SOCAT_NET_RE = re.compile(
+    r"\b(?:tcp|tcp4|tcp6|udp|udp4|udp6|sctp|sctp4|sctp6|openssl|ssl)"
+    r"(?:-(?:listen|l|connect|sendto|recvfrom|datagram))?:"
+    r"|\b(?:socks4|socks4a|proxy):",
+    re.I,
+)
 _SOCAT_EXEC_RE = re.compile(r"\b(?:exec|system):", re.I)
 _SHELL_BINS = frozenset({"sh", "bash", "zsh", "dash", "ash", "ksh"})
 _NETCAT_BINS = frozenset({"nc", "ncat", "netcat", "socat", "telnet"})
