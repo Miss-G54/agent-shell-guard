@@ -37,6 +37,7 @@ STAR_EXPORTS: dict[str, tuple[str, ...]] = {
     "os": (
         "system", "popen", "remove", "unlink", "rename", "replace", "removedirs",
         "truncate", "open", "chmod", "posix_spawn", "posix_spawnp",
+        "environ", "environb", "getenv",
         "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
         "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
     ),
@@ -53,6 +54,7 @@ STAR_EXPORTS: dict[str, tuple[str, ...]] = {
 
 _SENSITIVE_ROOTS = frozenset({
     "os", "posix", "nt", "shutil", "subprocess", "asyncio", "pty", "builtins", "io", "importlib",
+    "urllib", "http", "requests", "httpx", "aiohttp", "socket", "smtplib", "ftplib",
 })
 
 

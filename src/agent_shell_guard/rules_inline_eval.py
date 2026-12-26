@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from agent_shell_guard.ephemeral_code_audit import check_inline_ephemeral_exfil
 from agent_shell_guard.inline_eval_helpers import (
     dangerous_subcommand_reason,
     decode_b64_payloads,
@@ -287,6 +288,8 @@ def inspect_inline_code(
         sub_snips = _collect_regex_subprocs(_RUBY_SUBPROC_RE, folded)
         targets = _collect_write_targets(_RUBY_WRITE_1_RE, _RUBY_WRITE_2_RE, folded)
         _check_targets_and_subprocs(exe, targets, sub_snips, raw_segment, policy, is_guard_path, findings)
+
+    findings.extend(check_inline_ephemeral_exfil(exe, fam, folded, raw_segment))
 
     if _depth < 1 and _B64_CONTEXT_RE.search(folded):
         for decoded in decode_b64_payloads(folded, fam):

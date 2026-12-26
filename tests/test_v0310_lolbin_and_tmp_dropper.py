@@ -11,9 +11,9 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0310_version_and_catalog_includes_asg_exec_002() -> None:
-    assert __version__ == "0.32.0"
+    assert __version__ == "0.33.0"
     ids = [r.rule_id for r in BUILTIN_RULES]
-    assert len(ids) == 66
+    assert len(ids) == 67
     assert "ASG-EXEC-002" in ids
 
 

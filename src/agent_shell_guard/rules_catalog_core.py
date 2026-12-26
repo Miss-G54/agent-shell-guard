@@ -113,6 +113,17 @@ CORE_BUILTIN_RULES: tuple[RuleSpec, ...] = (
         ),
     ),
     RuleSpec(
+        "ASG-EXEC-003",
+        "Self-erasing ephemeral script execution with network, secret, or obfuscated activity",
+        Severity.CRITICAL,
+        "execution",
+        (
+            "Blocks write -> execute -> delete self-erasing ephemeral scripts (heredoc/redirect/tee "
+            "followed by execution and `rm`/`unlink`/`shred`/`truncate`) that access outbound "
+            "non-localhost networks, CI/host secrets, or obfuscated dynamic execution."
+        ),
+    ),
+    RuleSpec(
         "ASG-NET-001",
         "Remote script pipe-to-shell or obfuscated execution",
         Severity.CRITICAL,

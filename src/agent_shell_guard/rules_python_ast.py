@@ -6,6 +6,7 @@ import posixpath
 import re
 from collections.abc import Callable, Sequence
 
+from agent_shell_guard.ephemeral_code_audit import check_python_ephemeral_exfil
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
 from agent_shell_guard.python_ast_helpers import (
     _fold_int,
@@ -355,4 +356,7 @@ def inspect_python_source(
                     raw_segment, "Update agent hook settings manually outside the autonomous session.",
                 ))
                 break
+    findings.extend(
+        check_python_ephemeral_exfil(tree, mod_aliases, fn_aliases, str_vars, path_vars, raw_segment)
+    )
     return findings

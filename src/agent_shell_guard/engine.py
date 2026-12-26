@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_shell_guard.covert_channel_guard import check_covert_channel
+from agent_shell_guard.ephemeral_code_audit import check_self_erasing_ephemeral_exec
 from agent_shell_guard.hook_adapter import (
     evaluate_hook_payload_impl,
     extract_hook_command,
@@ -128,6 +129,7 @@ def _collect_raw_findings(
         clean_segs, clean_inl = _run_detectors(cleaned_cmd)
         segments = segments or clean_segs
         inline_files = {**inline_files, **clean_inl}
+    raw_findings.extend(check_self_erasing_ephemeral_exec(segments, inline_files))
 
     sev_map = dict(pol.extra_rule_severities)
     for rid, pat, msg in pol.extra_deny_patterns:
