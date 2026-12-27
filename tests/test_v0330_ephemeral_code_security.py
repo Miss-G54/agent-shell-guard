@@ -8,9 +8,9 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0330_version_and_exec003_registered() -> None:
-    assert __version__ == "0.34.0"
+    assert __version__ == "0.35.0"
     ids = [r.rule_id for r in BUILTIN_RULES]
-    assert len(ids) == 68
+    assert len(ids) == 70
     assert "ASG-EXEC-003" in ids
 
 

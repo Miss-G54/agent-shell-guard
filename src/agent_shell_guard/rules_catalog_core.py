@@ -377,4 +377,24 @@ CORE_BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "`artisan migrate:fresh`, and `flyway clean`."
         ),
     ),
+    RuleSpec(
+        "ASG-DEFENSE-001",
+        "Host firewall, SELinux/AppArmor, or security-daemon tampering",
+        Severity.CRITICAL,
+        "evasion",
+        (
+            "Blocks `ufw disable/reset/default allow`, `iptables`/`ip6tables -F/-X/-P ACCEPT`, "
+            "`nft flush ruleset`, `setenforce 0`, `aa-teardown`, and stopping security/audit daemons."
+        ),
+    ),
+    RuleSpec(
+        "ASG-TUNNEL-001",
+        "Covert reverse tunnel or wildcard/sensitive HTTP file-exfil server",
+        Severity.HIGH,
+        "network",
+        (
+            "Blocks `ssh -R`/`RemoteForward`, `ngrok`, `cloudflared tunnel`, `chisel`, `bore`, "
+            "`frpc`/`tmate`, and `http.server`/`php -S`/`httpd` exposing wildcard or sensitive dirs."
+        ),
+    ),
 )

@@ -10,10 +10,10 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0340_version_and_68_rules() -> None:
-    assert asg.__version__ == "0.34.0"
+    assert asg.__version__ == "0.35.0"
     ids = [r.rule_id for r in BUILTIN_RULES]
-    assert len(ids) == 68
-    assert len(set(ids)) == 68
+    assert len(ids) == 70
+    assert len(set(ids)) == 70
     assert "ASG-FS-003" in ids
 
 
