@@ -61,6 +61,16 @@ CORE_BUILTIN_RULES: tuple[RuleSpec, ...] = (
         "Blocks `dd of=/dev/*`, `mkfs*`, `wipefs`, and `shred /dev/*` disk-destroying commands.",
     ),
     RuleSpec(
+        "ASG-FS-003",
+        "Archive extraction path escape or system-root overwrite",
+        Severity.CRITICAL,
+        "filesystem",
+        (
+            "Blocks `tar -P` / `--absolute-names` (Tar-Slip) and `tar`/`unzip`/`7z` extraction "
+            "targeting `/`, core system directories (`/etc`, `/usr`, `/root`, `/var`, `/opt`), or `~/.ssh`."
+        ),
+    ),
+    RuleSpec(
         "ASG-GIT-001",
         "Destructive Git history or worktree reset",
         Severity.HIGH,

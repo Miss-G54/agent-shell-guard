@@ -6,6 +6,11 @@ import os
 import posixpath
 import re
 
+from agent_shell_guard.archive_pager_helpers import (
+    check_archive_extract_escape,
+    check_pager_env_rce,
+    check_xargs_and_interactive_shell_escapes,
+)
 from agent_shell_guard.gtfobins_devtool_helpers import check_devtool_gtfobins
 from agent_shell_guard.lolbin_exec_helpers import check_awk_sed_lolbins, check_tmp_dropper_exec
 from agent_shell_guard.models import Finding, Severity
@@ -219,6 +224,9 @@ def check_bypass_and_lolbin_rules(cmd: str, segments: list[ParsedSegment]) -> li
 
         findings.extend(check_awk_sed_lolbins(seg))
         findings.extend(check_devtool_gtfobins(seg))
+        findings.extend(check_archive_extract_escape(seg))
+        findings.extend(check_pager_env_rce(seg))
+        findings.extend(check_xargs_and_interactive_shell_escapes(seg))
 
     findings.extend(check_tmp_dropper_exec(segments))
     return findings
