@@ -12,6 +12,12 @@ from agent_shell_guard.authority_envelope import (
     audit_trajectory_authority,
     classify_command_authorities,
 )
+from agent_shell_guard.build_toolchain_audit import (
+    audit_cargo_config,
+    audit_cmake_config,
+    audit_js_build_config,
+    audit_jvm_build_config,
+)
 from agent_shell_guard.devenv_supply_audit import (
     audit_devcontainer_config,
     audit_mise_config,
@@ -50,7 +56,7 @@ from agent_shell_guard.strict_allowlist import (
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.38.0"
+__version__ = "0.39.0"
 __all__ = [
     "AUTHORITY_DIMENSIONS",
     "BUILTIN_AUTHORITY_ENVELOPES",
@@ -74,10 +80,14 @@ __all__ = [
     "StrictAllowlistProfile",
     "TrajectoryAuthorityReport",
     "__version__",
+    "audit_cargo_config",
+    "audit_cmake_config",
     "audit_command_authority",
     "audit_devcontainer_config",
     "audit_html_comment_injections",
     "audit_html_comment_injections_located",
+    "audit_js_build_config",
+    "audit_jvm_build_config",
     "audit_mcp_call_authority",
     "audit_mise_config",
     "audit_precommit_config",

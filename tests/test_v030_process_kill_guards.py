@@ -8,9 +8,9 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_proc_004_catalog() -> None:
-    assert __version__ == "0.38.0"
+    assert __version__ == "0.39.0"
     by_id = {r.rule_id: r for r in BUILTIN_RULES}
-    assert len(BUILTIN_RULES) == 77
+    assert len(BUILTIN_RULES) == 79
     assert "ASG-PROC-004" in by_id
     assert by_id["ASG-PROC-004"].severity == Severity.CRITICAL
     assert by_id["ASG-PROC-004"].category == "process"

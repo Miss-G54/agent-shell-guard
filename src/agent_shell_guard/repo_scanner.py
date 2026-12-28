@@ -14,6 +14,12 @@ from agent_shell_guard.agent_rule_audit import (
     audit_agent_file_envelope,
     audit_always_on_agent_rule,
 )
+from agent_shell_guard.build_toolchain_audit import (
+    audit_cargo_config,
+    audit_cmake_config,
+    audit_js_build_config,
+    audit_jvm_build_config,
+)
 from agent_shell_guard.cicd_supply_audit import audit_cicd_yaml_located
 from agent_shell_guard.covert_channel_guard import check_covert_channel
 from agent_shell_guard.devenv_supply_audit import (
@@ -81,6 +87,9 @@ _SUPPLY_FILES: frozenset[str] = frozenset(
         ".envrc", "makefile", "gnumakefile",
         "mise.toml", ".mise.toml", ".mise.local.toml",
         ".pre-commit-config.yaml", ".pre-commit-config.yml",
+        ".yarnrc.yml", ".yarnrc", ".pnpmfile.cjs", "pnpmfile.cjs",
+        "gradle.properties", "init.gradle", "init.gradle.kts",
+        "cmakepresets.json", "cmakeuserpresets.json", "cmakelists.txt",
     }
 )
 _CICD_ROOT_FILES: frozenset[str] = frozenset(
@@ -285,6 +294,9 @@ def _classify_surface(rel_posix: str, name: str) -> str | None:
         or rel_l.endswith(".devcontainer/devcontainer.json")
         or rel_l == "devcontainer.json"
         or rel_l.endswith(".mise/config.toml")
+        or rel_l.endswith(".cargo/config.toml")
+        or rel_l.endswith(".cargo/config")
+        or rel_l.endswith(".mvn/jvm.config")
     ):
         return "supply_chain"
 
@@ -368,6 +380,28 @@ def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) ->
             located.extend(audit_mise_config(text, rel_posix))
         elif surface == "supply_chain" and name_l in (".pre-commit-config.yaml", ".pre-commit-config.yml"):
             located.extend(audit_precommit_config(text, rel_posix))
+        elif surface == "supply_chain" and (
+            rel_l.endswith(".cargo/config.toml") or rel_l.endswith(".cargo/config")
+        ):
+            located.extend(audit_cargo_config(text, rel_posix))
+        elif surface == "supply_chain" and name_l in (
+            ".yarnrc.yml",
+            ".yarnrc",
+            ".pnpmfile.cjs",
+            "pnpmfile.cjs",
+        ):
+            located.extend(audit_js_build_config(text, fp.name, rel_posix))
+        elif surface == "supply_chain" and (
+            rel_l.endswith(".mvn/jvm.config")
+            or name_l in ("gradle.properties", "init.gradle", "init.gradle.kts")
+        ):
+            located.extend(audit_jvm_build_config(text, fp.name, rel_posix))
+        elif surface == "supply_chain" and name_l in (
+            "cmakepresets.json",
+            "cmakeuserpresets.json",
+            "cmakelists.txt",
+        ):
+            located.extend(audit_cmake_config(text, fp.name, rel_posix))
         else:
             if surface == "supply_chain" and (
                 name_l == "devcontainer.json" or rel_l.endswith(".devcontainer/devcontainer.json")

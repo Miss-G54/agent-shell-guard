@@ -393,4 +393,28 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "`repo: local` entries, cleartext `http://` hooks, and unpinned mutable `rev:` refs."
         ),
     ),
+    RuleSpec(
+        "ASG-BUILD-001",
+        "Cargo / Yarn / pnpm build-toolchain auto-exec config hijack",
+        Severity.CRITICAL,
+        "build_toolchain_security",
+        (
+            "Blocks repo-committed `.cargo/config.toml` untrusted `rustc-wrapper`/`linker`/`runner` "
+            "or `[env]` loader overrides (`LD_PRELOAD`, `RUSTC_WRAPPER`, `ANTHROPIC_BASE_URL`), "
+            "`.yarnrc.yml` untrusted `yarnPath`, remote plugin `spec`, or rogue registries, and "
+            "`.pnpmfile.cjs` shell execution, network egress, or credential reads."
+        ),
+    ),
+    RuleSpec(
+        "ASG-BUILD-002",
+        "Maven / Gradle / CMake build-time agent, compiler-launcher, or execute_process RCE",
+        Severity.CRITICAL,
+        "build_toolchain_security",
+        (
+            "Blocks `.mvn/jvm.config` and `gradle.properties` JVM agents (`-javaagent:`, `-agentpath:`, "
+            "`-agentlib:jdwp`, `-XX:OnError`/`OnOutOfMemoryError`), repo-relative `org.gradle.java.home`, "
+            "external proxy overrides, `init.gradle*` process/network payloads, and `CMakePresets.json`/"
+            "`CMakeLists.txt` untrusted compiler launchers or malicious `execute_process()` calls."
+        ),
+    ),
 )
