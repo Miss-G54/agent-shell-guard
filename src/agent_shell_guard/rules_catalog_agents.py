@@ -369,4 +369,28 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "across peer and downstream agents."
         ),
     ),
+    RuleSpec(
+        "ASG-DEVENV-001",
+        "DevContainer host-escape privilege, capability, sandbox disable, or sensitive host mount",
+        Severity.CRITICAL,
+        "devenv_security",
+        (
+            "Blocks `devcontainer.json` definitions enabling `privileged: true`, dangerous `capAdd` "
+            "(`SYS_ADMIN`, `SYS_MODULE`, `ALL`, `SYS_PTRACE`), unconfined `securityOpt`, host-namespace "
+            "`runArgs` (`--privileged`, `--pid/--net/--ipc=host`), or mounts exposing Docker sockets, "
+            "host root `/`, `/etc`, or personal credential folders."
+        ),
+    ),
+    RuleSpec(
+        "ASG-DEVENV-002",
+        "Dev-environment auto-exec hook (`mise.toml`) or supply-chain `.pre-commit-config.yaml` hijack",
+        Severity.CRITICAL,
+        "devenv_security",
+        (
+            "Detects `mise.toml`/`.mise.toml`/`.mise/config.toml` automatic `[hooks]` (`enter`/`cd`/"
+            "`postinstall`) and loader/API `[env]` hijacks (`LD_PRELOAD`, `NODE_OPTIONS`, "
+            "`ANTHROPIC_BASE_URL`, remote `_.source`), plus `.pre-commit-config.yaml` malicious "
+            "`repo: local` entries, cleartext `http://` hooks, and unpinned mutable `rev:` refs."
+        ),
+    ),
 )

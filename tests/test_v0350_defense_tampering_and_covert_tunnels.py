@@ -14,15 +14,15 @@ _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "agent_shell_guard"
 
 
 def test_v0350_version_70_rules_and_modularity(capsys: pytest.CaptureFixture[str]) -> None:
-    assert asg.__version__ == "0.37.0"
+    assert asg.__version__ == "0.38.0"
     ids = [r.rule_id for r in BUILTIN_RULES]
-    assert len(ids) == 75
-    assert len(set(ids)) == 75
+    assert len(ids) == 77
+    assert len(set(ids)) == 77
     assert {"ASG-DEFENSE-001", "ASG-TUNNEL-001"}.issubset(set(ids))
 
     assert main(["rules", "--json"]) == 0
     catalog = json.loads(capsys.readouterr().out)
-    assert len(catalog) == 75
+    assert len(catalog) == 77
     cat_ids = {r["rule_id"] for r in catalog}
     assert {"ASG-DEFENSE-001", "ASG-TUNNEL-001"}.issubset(cat_ids)
 

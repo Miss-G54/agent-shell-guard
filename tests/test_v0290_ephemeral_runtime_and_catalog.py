@@ -17,15 +17,15 @@ _SRC_DIR = Path(__file__).resolve().parent.parent / "src" / "agent_shell_guard"
 
 
 def test_v0290_version_and_full_catalog_registered(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.37.0"
+    assert __version__ == "0.38.0"
     ids = [r.rule_id for r in BUILTIN_RULES]
-    assert len(ids) == 75
-    assert len(set(ids)) == 75, "Duplicate rule_id in BUILTIN_RULES"
+    assert len(ids) == 77
+    assert len(set(ids)) == 77, "Duplicate rule_id in BUILTIN_RULES"
     assert {"ASG-PKG-005", "ASG-MCP-001", "ASG-MCP-002", "ASG-MCP-003", "ASG-MCP-004"} <= set(ids)
 
     assert main(["rules", "--json"]) == 0
     catalog = json.loads(capsys.readouterr().out)
-    assert len(catalog) == 75
+    assert len(catalog) == 77
     assert {r["rule_id"] for r in catalog} == set(ids)
 
 
