@@ -315,4 +315,35 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "`kill -l`) and explicit non-init PIDs/PGIDs."
         ),
     ),
+    RuleSpec(
+        "ASG-PRIV-001",
+        "Excess authority outside task-conditioned sufficient-authority envelope",
+        Severity.HIGH,
+        "least_privilege",
+        (
+            "Flags terminal commands or MCP tool calls exercising risk dimensions (`fs_write`, "
+            "`network_egress`, `privilege_escalate`, `credential_access`, `process_control`, "
+            "`external_publish`) beyond the declared task AuthorityEnvelope (arXiv:2608.18351)."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PRIV-002",
+        "Filesystem write target escapes task-conditioned `allowed_paths` envelope",
+        Severity.HIGH,
+        "least_privilege",
+        (
+            "Flags terminal or MCP write targets (including `..` path traversal or absolute paths) "
+            "that escape the allowed filesystem roots declared in a task AuthorityEnvelope."
+        ),
+    ),
+    RuleSpec(
+        "ASG-PRIV-003",
+        "Unauthorized MCP tool invoked outside task-conditioned `allowed_mcp_tools` envelope",
+        Severity.HIGH,
+        "least_privilege",
+        (
+            "Flags MCP tool calls whose tool name is not permitted by the task AuthorityEnvelope's "
+            "`allowed_mcp_tools` allowlist."
+        ),
+    ),
 )

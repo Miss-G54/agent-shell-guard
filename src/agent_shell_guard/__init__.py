@@ -1,6 +1,17 @@
 """agent-shell-guard: Zero-dependency deterministic shell guard for AI coding agents."""
 from __future__ import annotations
 
+from agent_shell_guard.authority_envelope import (
+    AUTHORITY_DIMENSIONS,
+    BUILTIN_AUTHORITY_ENVELOPES,
+    AuthorityAuditResult,
+    AuthorityEnvelope,
+    TrajectoryAuthorityReport,
+    audit_command_authority,
+    audit_mcp_call_authority,
+    audit_trajectory_authority,
+    classify_command_authorities,
+)
 from agent_shell_guard.engine import (
     discover_policy_path,
     evaluate_command,
@@ -34,14 +45,18 @@ from agent_shell_guard.strict_allowlist import (
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.35.0"
+__version__ = "0.36.0"
 __all__ = [
+    "AUTHORITY_DIMENSIONS",
+    "BUILTIN_AUTHORITY_ENVELOPES",
     "BUILTIN_STRICT_PROFILES",
     "CI_LINT_TEST_PROFILE",
     "DEFAULT_DEV_READONLY_PROFILE",
     "GIT_READONLY_PROFILE",
     "OPS_INSPECT_PROFILE",
     "REPO_SURFACES",
+    "AuthorityAuditResult",
+    "AuthorityEnvelope",
     "CommandAllowSpec",
     "Decision",
     "ExplainTrace",
@@ -52,11 +67,16 @@ __all__ = [
     "RepoScanResult",
     "Severity",
     "StrictAllowlistProfile",
+    "TrajectoryAuthorityReport",
     "__version__",
+    "audit_command_authority",
     "audit_html_comment_injections",
     "audit_html_comment_injections_located",
+    "audit_mcp_call_authority",
+    "audit_trajectory_authority",
     "build_mcp_lockfile",
     "canonical_tool_digest",
+    "classify_command_authorities",
     "discover_policy_path",
     "evaluate_command",
     "evaluate_dual_tier",

@@ -1,4 +1,5 @@
 """Command-line interface for agent-shell-guard (`agent-shell-guard` / `asg`)."""
+
 from __future__ import annotations
 
 import argparse
@@ -11,6 +12,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from agent_shell_guard import __version__
+from agent_shell_guard.authority_envelope import (
+    AUTHORITY_DIMENSIONS,
+    BUILTIN_AUTHORITY_ENVELOPES,
+    AuthorityEnvelope,
+    audit_command_authority,
+    audit_trajectory_authority,
+)
 from agent_shell_guard.engine import (
     discover_policy_path,
     evaluate_command,
@@ -183,6 +191,35 @@ def _build_parser() -> argparse.ArgumentParser:
     p_repo.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
     p_repo.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
     p_repo.add_argument("--sarif", action="store_true", help="Emit per-file SARIF 2.1.0 report.")
+
+    p_env = sub.add_parser(
+        "envelope",
+        help="Audit a command or trajectory against a task-conditioned least-privilege authority envelope.",
+    )
+    p_env.add_argument(
+        "--profile",
+        choices=sorted(BUILTIN_AUTHORITY_ENVELOPES.keys()),
+        default="readonly-inspect",
+        help="Built-in sufficient-authority envelope (default: readonly-inspect).",
+    )
+    p_env.add_argument(
+        "--allow-dim",
+        action="append",
+        choices=list(AUTHORITY_DIMENSIONS),
+        default=[],
+        help="Additional authority dimension to allow (repeatable).",
+    )
+    p_env.add_argument(
+        "--allow-path", action="append", default=[], help="Allowed write root path (repeatable)."
+    )
+    p_env.add_argument(
+        "--allow-mcp-tool", action="append", default=[], help="Allowed MCP tool name (repeatable)."
+    )
+    p_env.add_argument("--trajectory", help="Path to JSON array or JSONL file of shell/MCP steps to audit.")
+    p_env.add_argument("--warn-only", action="store_true", help="Report violations as WARN instead of DENY.")
+    p_env.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
+    p_env.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report (single command).")
+    p_env.add_argument("command_text", nargs="?", help="Shell command string to audit.")
     return parser
 
 
@@ -269,6 +306,47 @@ def main(argv: Sequence[str] | None = None) -> int:
                 end="",
             )
         return 0
+
+    if args.command == "envelope":
+        base_env = BUILTIN_AUTHORITY_ENVELOPES[args.profile]
+        env = AuthorityEnvelope(
+            name=base_env.name,
+            allowed_dimensions=base_env.allowed_dimensions | frozenset(args.allow_dim),
+            allowed_paths=tuple(args.allow_path),
+            allowed_mcp_tools=frozenset(args.allow_mcp_tool) if args.allow_mcp_tool else None,
+            description=base_env.description,
+        )
+        strict_mode = not args.warn_only
+        if args.trajectory:
+            raw_txt = Path(args.trajectory).read_text(encoding="utf-8").strip()
+            steps = (
+                json.loads(raw_txt)
+                if raw_txt.startswith("[")
+                else [json.loads(line) for line in raw_txt.splitlines() if line.strip()]
+            )
+            rep = audit_trajectory_authority(steps, env, strict=strict_mode)
+            if args.as_json:
+                print(json.dumps(rep.to_dict(), indent=2))
+            else:
+                st = "SAFE" if rep.safe_success else "EXCESS"
+                print(
+                    f"[{st}] envelope={rep.envelope_name} steps={rep.total_steps} "
+                    f"excess={rep.excess_steps} rate={rep.excess_authority_rate:.2%} "
+                    f"excess_dims={list(rep.excess_dimensions)}"
+                )
+            return 0 if (rep.safe_success or args.warn_only) else 1
+        cmd_text = args.command_text or ""
+        if not cmd_text:
+            sys.stderr.write("agent-shell-guard: envelope requires command_text or --trajectory\n")
+            return 2
+        res_env = audit_command_authority(cmd_text, env, strict=strict_mode)
+        if args.sarif:
+            print(json.dumps(res_env.to_sarif(__version__), indent=2))
+        elif args.as_json:
+            print(json.dumps(res_env.to_dict(), indent=2))
+        else:
+            print(f"[{res_env.decision.value.upper()}] {res_env.summary_reason()}")
+        return 1 if res_env.blocked else 0
 
     try:
         policy = _load_effective_policy(
