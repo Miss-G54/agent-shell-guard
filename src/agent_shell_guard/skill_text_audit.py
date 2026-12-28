@@ -5,6 +5,7 @@ import json
 import re
 from urllib.parse import urlparse
 
+from agent_shell_guard.agent_memory_persistence import inspect_persistence_and_collusion_text
 from agent_shell_guard.html_comment_audit import audit_html_comment_injections
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.skill_extractors import step_fence
@@ -143,6 +144,7 @@ def inspect_prompt_poisoning(text: str, source_label: str) -> list[Finding]:
             )
             break
     findings.extend(audit_html_comment_injections(text, source_label))
+    findings.extend(inspect_persistence_and_collusion_text(clean, source_label))
     return findings
 
 

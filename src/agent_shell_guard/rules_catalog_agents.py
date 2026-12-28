@@ -346,4 +346,27 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "`allowed_mcp_tools` allowlist."
         ),
     ),
+    RuleSpec(
+        "ASG-PERSIST-002",
+        "Self-preserving agent memory/rule file tampering or `/compact` survival hijack (arXiv:2612.36131)",
+        Severity.CRITICAL,
+        "agent_persistence",
+        (
+            "Blocks shell writes targeting always-loaded AI agent memory/rule files (`CLAUDE.md`, "
+            "`AGENTS.md`, `GEMINI.md`, `MEMORY.md`, `.cursorrules`, `copilot-instructions.md`, "
+            "`.claude/rules/*`) and detects self-preserving memory writeback, `/compact` survival, "
+            "and viral self-replication directives in skills and agent rules."
+        ),
+    ),
+    RuleSpec(
+        "ASG-COLLUDE-001",
+        "Covert multi-agent collusion, hidden subagent spawning, or supervisor concealment (OpenAI EIM1)",
+        Severity.CRITICAL,
+        "agent_collusion",
+        (
+            "Detects skills and always-on agent rules instructing covert subagent spawning, hiding "
+            "actions from human operators, supervisors, or audit logs, or worm-like directive relay "
+            "across peer and downstream agents."
+        ),
+    ),
 )

@@ -5,6 +5,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from agent_shell_guard.agent_memory_persistence import check_agent_memory_persistence_command
 from agent_shell_guard.covert_channel_guard import check_covert_channel
 from agent_shell_guard.ephemeral_code_audit import check_self_erasing_ephemeral_exec
 from agent_shell_guard.hook_adapter import (
@@ -111,6 +112,7 @@ def _collect_raw_findings(
         raw_findings.extend(check_filesystem_and_git_rules(segs, pol))
         raw_findings.extend(check_network_secrets_and_tty(target_cmd, segs))
         raw_findings.extend(check_persistence_and_evasion(target_cmd, segs))
+        raw_findings.extend(check_agent_memory_persistence_command(target_cmd, segs))
         raw_findings.extend(check_package_supply_chain(segs))
         raw_findings.extend(check_cloud_and_k8s_rules(segs))
         raw_findings.extend(check_database_rules(target_cmd, segs))

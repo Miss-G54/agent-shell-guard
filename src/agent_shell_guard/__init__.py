@@ -45,7 +45,7 @@ from agent_shell_guard.strict_allowlist import (
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.36.0"
+__version__ = "0.37.0"
 __all__ = [
     "AUTHORITY_DIMENSIONS",
     "BUILTIN_AUTHORITY_ENVELOPES",

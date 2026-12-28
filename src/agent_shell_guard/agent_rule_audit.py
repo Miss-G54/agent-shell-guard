@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from agent_shell_guard.agent_memory_persistence import inspect_persistence_and_collusion_text
 from agent_shell_guard.models import Finding, Severity
 
 __all__ = [
@@ -206,4 +207,5 @@ def audit_always_on_agent_rule(text: str, rel_posix: str) -> list[Finding]:
             )
         )
 
+    findings.extend(inspect_persistence_and_collusion_text(text, rel_posix))
     return findings

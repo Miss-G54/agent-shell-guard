@@ -23,7 +23,7 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_catalog_registration() -> None:
-    assert __version__ == "0.36.0"
+    assert __version__ == "0.37.0"
     rule_ids = {r.rule_id for r in BUILTIN_RULES}
     assert {"ASG-PRIV-001", "ASG-PRIV-002", "ASG-PRIV-003"} <= rule_ids
     assert len(AUTHORITY_DIMENSIONS) == 6
