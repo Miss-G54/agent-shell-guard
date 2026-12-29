@@ -23,6 +23,7 @@ from agent_shell_guard.devenv_supply_audit import (
     audit_mise_config,
     audit_precommit_config,
 )
+from agent_shell_guard.dockerfile_audit import audit_dockerfile, is_dockerfile_filename
 from agent_shell_guard.engine import (
     discover_policy_path,
     evaluate_command,
@@ -56,7 +57,7 @@ from agent_shell_guard.strict_allowlist import (
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 
-__version__ = "0.39.0"
+__version__ = "0.40.0"
 __all__ = [
     "AUTHORITY_DIMENSIONS",
     "BUILTIN_AUTHORITY_ENVELOPES",
@@ -84,6 +85,7 @@ __all__ = [
     "audit_cmake_config",
     "audit_command_authority",
     "audit_devcontainer_config",
+    "audit_dockerfile",
     "audit_html_comment_injections",
     "audit_html_comment_injections_located",
     "audit_js_build_config",
@@ -102,6 +104,7 @@ __all__ = [
     "explain_command",
     "format_explain_text",
     "inspect_and_normalize_command",
+    "is_dockerfile_filename",
     "load_policy",
     "render_shim",
     "scan_mcp_file",

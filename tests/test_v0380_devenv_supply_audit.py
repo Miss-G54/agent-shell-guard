@@ -9,10 +9,10 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0380_version_and_rule_catalog_parity() -> None:
-    assert asg.__version__ == "0.39.0"
+    assert asg.__version__ == "0.40.0"
     ids = [r.rule_id for r in BUILTIN_RULES]
-    assert len(ids) == 79
-    assert len(set(ids)) == 79
+    assert len(ids) == 84
+    assert len(set(ids)) == 84
     assert "ASG-DEVENV-001" in ids
     assert "ASG-DEVENV-002" in ids
 

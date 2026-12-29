@@ -28,6 +28,7 @@ from agent_shell_guard.devenv_supply_audit import (
     audit_precommit_config,
 )
 from agent_shell_guard.docker_compose_audit import audit_docker_compose_yaml, is_compose_filename
+from agent_shell_guard.dockerfile_audit import audit_dockerfile, is_dockerfile_filename
 from agent_shell_guard.html_comment_audit import audit_html_comment_injections_located
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, Severity
 from agent_shell_guard.pr_build_audit import (
@@ -96,6 +97,7 @@ _CICD_ROOT_FILES: frozenset[str] = frozenset(
     {
         ".gitlab-ci.yml", ".gitlab-ci.yaml", "azure-pipelines.yml",
         "azure-pipelines.yaml", "bitbucket-pipelines.yml",
+        "action.yml", "action.yaml",
     }
 )
 _LINE_TAG_RE = re.compile(r":L(\d+)\b")
@@ -273,7 +275,7 @@ def _classify_surface(rel_posix: str, name: str) -> str | None:
     ):
         return "cicd"
 
-    if is_compose_filename(name):
+    if is_compose_filename(name) or is_dockerfile_filename(name):
         return "docker"
 
     if (
@@ -361,7 +363,10 @@ def _scan_repo_file(fp: Path, rel_posix: str, surface: str, pol: GuardPolicy) ->
     elif surface == "docker":
         for uf in scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_posix):
             located.append((1, uf))
-        located.extend(audit_docker_compose_yaml(text, rel_posix))
+        if is_dockerfile_filename(fp.name):
+            located.extend(audit_dockerfile(text, rel_posix, pol))
+        else:
+            located.extend(audit_docker_compose_yaml(text, rel_posix))
     elif surface == "git" and rel_posix.lower().startswith(".githooks/"):
         for uf in scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_posix):
             located.append((1, uf))

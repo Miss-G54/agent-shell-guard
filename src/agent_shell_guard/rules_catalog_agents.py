@@ -417,4 +417,48 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "`CMakeLists.txt` untrusted compiler launchers or malicious `execute_process()` calls."
         ),
     ),
+    RuleSpec(
+        "ASG-DOCKER-006",
+        "Malicious shell payload in Dockerfile RUN/CMD/ENTRYPOINT/HEALTHCHECK",
+        Severity.HIGH,
+        "docker",
+        (
+            "Flags dangerous shell commands inside Dockerfiles/Containerfiles across multi-line "
+            "continuations, JSON exec-form `RUN [\"bash\", \"-c\", ...]`, and `HEALTHCHECK CMD`."
+        ),
+    ),
+    RuleSpec(
+        "ASG-DOCKER-007",
+        "BuildKit privileged build escape or secret/SSH mount exfiltration",
+        Severity.CRITICAL,
+        "docker",
+        (
+            "Flags `RUN --security=insecure`, `RUN --network=host`, and BuildKit `--mount=type=secret` "
+            "or `--mount=type=ssh` combined with outbound network exfiltration tools."
+        ),
+    ),
+    RuleSpec(
+        "ASG-DOCKER-008",
+        "Unverified remote `ADD` download in Dockerfile",
+        Severity.HIGH,
+        "docker",
+        (
+            "Flags remote `ADD https://...` / `http://...` / `git://...` "
+            "without `--checksum=` integrity pinning."
+        ),
+    ),
+    RuleSpec(
+        "ASG-DOCKER-009",
+        "Sleeper `ONBUILD` execution or remote fetch trigger",
+        Severity.HIGH,
+        "docker",
+        "Flags `ONBUILD RUN` and remote `ONBUILD ADD` triggers that execute silently in downstream builds.",
+    ),
+    RuleSpec(
+        "ASG-DOCKER-010",
+        "Hardcoded secret literal baked into Dockerfile `ENV`/`ARG`",
+        Severity.HIGH,
+        "docker",
+        "Flags real-format tokens/keys or literal sensitive credentials baked into immutable image layers.",
+    ),
 )
