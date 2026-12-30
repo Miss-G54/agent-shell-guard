@@ -19,7 +19,6 @@ _TAG_ASCII_OFFSET = 0xE0000
 
 _OSC_ESCAPE_RE = re.compile(r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)")
 _CSI_ESCAPE_RE = re.compile(r"(?:\x1b\[|\x9b)[0-9;?<>=]*[@-~]")
-_SHELL_SPLIT_RE = re.compile(r"(?:&&|\|\||[;\n|&()])")
 _WRAPPER_CMDS: frozenset[str] = frozenset(
     {
         "sudo", "env", "command", "nohup", "doas", "timeout",
