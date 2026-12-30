@@ -15,7 +15,7 @@ from agent_shell_guard.skill_text_audit import inspect_prompt_poisoning
 
 
 def test_version_and_catalog_include_v0370_rules(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.41.0"
+    assert __version__ == "0.42.0"
     ids = [r.rule_id for r in BUILTIN_RULES]
     assert len(ids) == 88
     assert len(set(ids)) == 88

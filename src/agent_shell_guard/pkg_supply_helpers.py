@@ -50,7 +50,6 @@ _ENV_INSECURE_HOST_VARS = frozenset({"PIP_TRUSTED_HOST", "UV_INSECURE_HOST"})
 _ENV_STRICT_SSL_VARS = frozenset(
     {"NPM_CONFIG_STRICT_SSL", "PNPM_CONFIG_STRICT_SSL", "YARN_ENABLE_STRICT_SSL", "CONDA_SSL_VERIFY"}
 )
-_ENV_GO_DISABLE_SUM_VARS = frozenset({"GOSUMDB", "GONOSUMDB", "GOINSECURE"})
 _PYTHON_BIN_RE = re.compile(r"^python(?:\d+(?:\.\d+)?)?$")
 _PY_M_FLAG_RE = re.compile(r"^-[uIsSEOBvqP]*m(pip3?|uv|pipx)?$")
 _OBF_IP_CHARS_RE = re.compile(r"^[0-9a-fA-FxX.]+$")

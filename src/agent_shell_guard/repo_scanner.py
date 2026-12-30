@@ -64,12 +64,6 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 _AGENT_DIRS: frozenset[str] = frozenset(
     {".claude", ".gemini", ".cursor", ".vscode", ".agents", ".windsurf", ".clinerules"}
 )
-_AGENT_DIR_EXTS: frozenset[str] = frozenset(
-    {
-        ".json", ".jsonc", ".code-workspace", ".md", ".mdc",
-        ".sh", ".bash", ".zsh", ".py", ".js", ".ts", ".yml", ".yaml",
-    }
-)
 _AGENT_FILES: frozenset[str] = frozenset(
     {
         ".mcp.json", "mcp.json", ".cursorrules", ".windsurfrules",
@@ -462,6 +456,8 @@ def scan_repo(
     surfaces: Sequence[str] | None = None,
     excludes: Sequence[str] = (),
     max_files: int = 1000,
+    diff_text: str | None = None,
+    diff_scope: str = "added",
 ) -> RepoScanResult:
     """Scan a repository across CI/CD, Docker Compose, AI agent/IDE/MCP, Git, and supply-chain surfaces."""
     pol = policy or GuardPolicy()
@@ -537,7 +533,7 @@ def scan_repo(
         raw_findings.extend(_scan_repo_file(fp, rel_posix, surface, pol))
 
     decision, final_findings = _apply_policy(raw_findings, pol)
-    return RepoScanResult(
+    res = RepoScanResult(
         root=str(root),
         decision=decision,
         findings=final_findings,
@@ -545,3 +541,8 @@ def scan_repo(
         surfaces_scanned=active_surfaces,
         truncated=truncated,
     )
+    if diff_text is not None:
+        from agent_shell_guard.diff_scope import filter_repo_findings_by_diff
+
+        return filter_repo_findings_by_diff(res, diff_text, scope=diff_scope, policy=pol)
+    return res

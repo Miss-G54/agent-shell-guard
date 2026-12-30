@@ -192,6 +192,16 @@ def _build_parser() -> argparse.ArgumentParser:
         default=1000,
         help="Maximum matching config files to scan (default: 1000).",
     )
+    p_repo.add_argument(
+        "--diff",
+        help="Path to unified diff file (or `-` to read from stdin) to scope findings to PR changes.",
+    )
+    p_repo.add_argument(
+        "--diff-scope",
+        choices=("added", "context", "file"),
+        default="added",
+        help="Diff matching granularity when --diff is set (default: added).",
+    )
     p_repo.add_argument("--policy", help=_POLICY_HELP)
     p_repo.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
     p_repo.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
@@ -511,12 +521,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "scan-repo":
         surfaces = [s.strip() for s in args.only.split(",")] if args.only else None
         try:
+            diff_text = None
+            if args.diff is not None:
+                diff_text = (
+                    sys.stdin.read()
+                    if args.diff == "-"
+                    else Path(args.diff).read_text(encoding="utf-8")
+                )
             repo_res = scan_repo(
                 args.target,
                 policy=policy,
                 surfaces=surfaces,
                 excludes=args.exclude,
                 max_files=args.max_files,
+                diff_text=diff_text,
+                diff_scope=args.diff_scope,
             )
         except (OSError, ValueError) as exc:
             sys.stderr.write(f"agent-shell-guard: scan-repo error: {exc}\n")

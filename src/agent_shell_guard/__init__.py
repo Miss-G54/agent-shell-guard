@@ -23,6 +23,13 @@ from agent_shell_guard.devenv_supply_audit import (
     audit_mise_config,
     audit_precommit_config,
 )
+from agent_shell_guard.diff_scope import (
+    DiffParseError,
+    DiffScope,
+    FileDiff,
+    filter_repo_findings_by_diff,
+    parse_unified_diff,
+)
 from agent_shell_guard.dockerfile_audit import audit_dockerfile, is_dockerfile_filename
 from agent_shell_guard.engine import (
     discover_policy_path,
@@ -69,7 +76,7 @@ from agent_shell_guard.strict_allowlist import (
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 from agent_shell_guard.verdict_axioms import derive_meltdown_axioms, derive_transcript_axioms
 
-__version__ = "0.41.0"
+__version__ = "0.42.0"
 __all__ = [
     "AUTHORITY_DIMENSIONS",
     "BUILTIN_AUTHORITY_ENVELOPES",
@@ -84,7 +91,10 @@ __all__ = [
     "AuthorityEnvelope",
     "CommandAllowSpec",
     "Decision",
+    "DiffParseError",
+    "DiffScope",
     "ExplainTrace",
+    "FileDiff",
     "Finding",
     "GuardPolicy",
     "GuardResult",
@@ -123,12 +133,14 @@ __all__ = [
     "evaluate_dual_tier",
     "evaluate_hook_payload",
     "explain_command",
+    "filter_repo_findings_by_diff",
     "format_explain_text",
     "inspect_and_normalize_command",
     "is_dockerfile_filename",
     "load_meltdown_trace",
     "load_policy",
     "parse_trace_payload",
+    "parse_unified_diff",
     "render_shim",
     "scan_mcp_file",
     "scan_mcp_tools",
