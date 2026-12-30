@@ -32,6 +32,18 @@ inputs:
     description: "Optional max-files cap for mode: scan-repo"
     required: false
     default: ""
+  diff:
+    description: "Optional unified diff file path to scope mode: scan-repo PR findings"
+    required: false
+    default: ""
+  diff-base:
+    description: "Optional git base ref (e.g. 'origin/main' or 'auto' using GITHUB_BASE_REF) for mode: scan-repo"
+    required: false
+    default: ""
+  diff-scope:
+    description: "PR diff filter scope when diff or diff-base is set: added | context | file"
+    required: false
+    default: "added"
   strict:
     description: "Treat WARN findings as DENY"
     required: false
@@ -53,17 +65,46 @@ runs:
         ASG_ONLY: ${{ inputs.only }}
         ASG_EXCLUDE: ${{ inputs.exclude }}
         ASG_MAX_FILES: ${{ inputs.max-files }}
+        ASG_DIFF: ${{ inputs.diff }}
+        ASG_DIFF_BASE: ${{ inputs.diff-base }}
+        ASG_DIFF_SCOPE: ${{ inputs.diff-scope }}
         ASG_STRICT: ${{ inputs.strict }}
         ASG_SARIF_OUT: ${{ inputs.sarif-output }}
       run: |
         python3 -m pip install --quiet "${{ github.action_path }}"
         ARGS=("$ASG_MODE" "$ASG_TARGET")
+        TMP_DIFF=""
+        cleanup() { [ -n "$TMP_DIFF" ] && rm -f "$TMP_DIFF"; }
+        trap cleanup EXIT
         if [ -n "$ASG_POLICY" ]; then ARGS+=(--policy "$ASG_POLICY"); fi
         if [ "$ASG_MODE" = "scan-mcp" ] && [ -n "$ASG_LOCK" ]; then ARGS+=(--lock "$ASG_LOCK"); fi
         if [ "$ASG_MODE" = "scan-repo" ]; then
           if [ -n "$ASG_ONLY" ]; then ARGS+=(--only "$ASG_ONLY"); fi
           if [ -n "$ASG_EXCLUDE" ]; then ARGS+=(--exclude "$ASG_EXCLUDE"); fi
           if [ -n "$ASG_MAX_FILES" ]; then ARGS+=(--max-files "$ASG_MAX_FILES"); fi
+          if [ -n "$ASG_DIFF" ]; then
+            ARGS+=(--diff "$ASG_DIFF" --diff-scope "${ASG_DIFF_SCOPE:-added}")
+          elif [ -n "$ASG_DIFF_BASE" ]; then
+            BASE_REF="$ASG_DIFF_BASE"
+            if [ "$BASE_REF" = "auto" ]; then
+              if [ -n "${GITHUB_BASE_REF:-}" ]; then
+                BASE_REF="origin/${GITHUB_BASE_REF}"
+              else
+                BASE_REF=""
+              fi
+            fi
+            if [ -n "$BASE_REF" ]; then
+              if [[ ! "$BASE_REF" =~ ^[A-Za-z0-9._/~^@][A-Za-z0-9._/~^@{}-]{0,127}$ ]] || [[ "$BASE_REF" == *".."* ]]; then
+                echo "::error::Invalid diff-base git ref: $BASE_REF" >&2
+                exit 2
+              fi
+              TMP_DIFF="$(mktemp)"
+              if ! git -C "$ASG_TARGET" diff --unified=3 --no-color --no-ext-diff "${BASE_REF}...HEAD" > "$TMP_DIFF" 2>/dev/null; then
+                git -C "$ASG_TARGET" diff --unified=3 --no-color --no-ext-diff "${BASE_REF}..HEAD" > "$TMP_DIFF" || exit 2
+              fi
+              ARGS+=(--diff "$TMP_DIFF" --diff-scope "${ASG_DIFF_SCOPE:-added}")
+            fi
+          fi
         fi
         if [ "$ASG_STRICT" = "true" ]; then ARGS+=(--strict); fi
         if [ -n "$ASG_SARIF_OUT" ]; then
