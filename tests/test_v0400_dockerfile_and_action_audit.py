@@ -14,8 +14,8 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_dockerfile_rule_catalog_v0400() -> None:
-    assert __version__ == "0.40.0"
-    assert len(BUILTIN_RULES) == 84
+    assert __version__ == "0.41.0"
+    assert len(BUILTIN_RULES) == 88
     ids = {r.rule_id for r in BUILTIN_RULES}
     for rid in (
         "ASG-DOCKER-006",

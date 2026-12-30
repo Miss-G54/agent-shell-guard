@@ -41,6 +41,17 @@ from agent_shell_guard.mcp_tools_audit import (
     scan_mcp_file,
     scan_mcp_tools,
 )
+from agent_shell_guard.meltdown_audit import (
+    AgentTrace,
+    MeltdownFinding,
+    MeltdownReport,
+    TraceStep,
+    TranscriptAuditReport,
+    audit_meltdown_trace,
+    audit_transcript,
+    load_meltdown_trace,
+    parse_trace_payload,
+)
 from agent_shell_guard.models import Decision, Finding, GuardPolicy, GuardResult, Severity
 from agent_shell_guard.repo_scanner import REPO_SURFACES, RepoFinding, RepoScanResult, scan_repo
 from agent_shell_guard.shim import render_shim, write_shim
@@ -56,8 +67,9 @@ from agent_shell_guard.strict_allowlist import (
     evaluate_dual_tier,
 )
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
+from agent_shell_guard.verdict_axioms import derive_meltdown_axioms, derive_transcript_axioms
 
-__version__ = "0.40.0"
+__version__ = "0.41.0"
 __all__ = [
     "AUTHORITY_DIMENSIONS",
     "BUILTIN_AUTHORITY_ENVELOPES",
@@ -67,6 +79,7 @@ __all__ = [
     "GIT_READONLY_PROFILE",
     "OPS_INSPECT_PROFILE",
     "REPO_SURFACES",
+    "AgentTrace",
     "AuthorityAuditResult",
     "AuthorityEnvelope",
     "CommandAllowSpec",
@@ -75,11 +88,15 @@ __all__ = [
     "Finding",
     "GuardPolicy",
     "GuardResult",
+    "MeltdownFinding",
+    "MeltdownReport",
     "RepoFinding",
     "RepoScanResult",
     "Severity",
     "StrictAllowlistProfile",
+    "TraceStep",
     "TrajectoryAuthorityReport",
+    "TranscriptAuditReport",
     "__version__",
     "audit_cargo_config",
     "audit_cmake_config",
@@ -91,12 +108,16 @@ __all__ = [
     "audit_js_build_config",
     "audit_jvm_build_config",
     "audit_mcp_call_authority",
+    "audit_meltdown_trace",
     "audit_mise_config",
     "audit_precommit_config",
     "audit_trajectory_authority",
+    "audit_transcript",
     "build_mcp_lockfile",
     "canonical_tool_digest",
     "classify_command_authorities",
+    "derive_meltdown_axioms",
+    "derive_transcript_axioms",
     "discover_policy_path",
     "evaluate_command",
     "evaluate_dual_tier",
@@ -105,7 +126,9 @@ __all__ = [
     "format_explain_text",
     "inspect_and_normalize_command",
     "is_dockerfile_filename",
+    "load_meltdown_trace",
     "load_policy",
+    "parse_trace_payload",
     "render_shim",
     "scan_mcp_file",
     "scan_mcp_tools",

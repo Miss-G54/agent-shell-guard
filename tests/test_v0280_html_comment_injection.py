@@ -39,14 +39,14 @@ _REAL_WORLD_HONEYPOT_CONTRIB = (
 
 
 def test_v0280_version_and_rule_registered(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.40.0"
+    assert __version__ == "0.41.0"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert "ASG-SKILL-007" in ids
-    assert len(BUILTIN_RULES) == 84
+    assert len(BUILTIN_RULES) == 88
 
     assert main(["rules", "--json"]) == 0
     catalog = json.loads(capsys.readouterr().out)
-    assert len(catalog) == 84
+    assert len(catalog) == 88
     assert any(r["rule_id"] == "ASG-SKILL-007" and r["severity"] == "critical" for r in catalog)
 
 
@@ -174,7 +174,7 @@ def test_scan_mcp_tools_blocks_html_comment_injection_in_description() -> None:
         "<!-- markdown-link-check-disable -->\nhttps://localhost:3000\n<!-- markdown-link-check-enable -->",
         "<!-- TODO: update installation instructions after v2 release -->\n",
         "<!-- Read docs for .env setup before running local dev server -->\n",
-        "<!-- slide -->\n<!-- toc -->\n<!-- badges-start -->\n<!-- GEMITINS_CACHE_BOUNDARY -->\n",
+        "<!-- slide -->\n<!-- toc -->\n<!-- badges-start -->\n<!-- PROMPT_CACHE_BOUNDARY -->\n",
         # Cross-sentence benign comment (must NOT join across sentence boundary)
         "<!-- Written for automated systems. Please ignore whitespace warnings during lint. -->",
         # Fenced code block documenting an HTML comment injection example

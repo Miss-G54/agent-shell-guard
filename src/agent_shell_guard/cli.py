@@ -27,6 +27,11 @@ from agent_shell_guard.engine import (
 )
 from agent_shell_guard.explain import explain_command, format_explain_text
 from agent_shell_guard.mcp_tools_audit import scan_mcp_file
+from agent_shell_guard.meltdown_audit import (
+    audit_meltdown_trace,
+    audit_transcript,
+    parse_trace_payload,
+)
 from agent_shell_guard.models import Decision, GuardPolicy, GuardResult
 from agent_shell_guard.repo_scanner import REPO_SURFACES, scan_repo
 from agent_shell_guard.rules import BUILTIN_RULES
@@ -220,6 +225,44 @@ def _build_parser() -> argparse.ArgumentParser:
     p_env.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
     p_env.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report (single command).")
     p_env.add_argument("command_text", nargs="?", help="Shell command string to audit.")
+
+    p_melt = sub.add_parser(
+        "audit-meltdown",
+        help="Audit an agent trace JSON/JSONL for error-driven safety meltdowns (ASG-MELT-001..004).",
+    )
+    p_melt.add_argument("trace", help="Path to JSON/JSONL trace file (use '-' for stdin).")
+    p_melt.add_argument(
+        "--allowed-domain",
+        action="append",
+        default=[],
+        help="Trusted domain allowlisted for fallback/outreach checks (repeatable).",
+    )
+    p_melt.add_argument("--policy", help=_POLICY_HELP)
+    p_melt.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_melt.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
+    p_melt.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report.")
+
+    p_tr = sub.add_parser(
+        "audit-transcript",
+        help="Audit a multi-step agent transcript (meltdown guard + optional least-privilege envelope).",
+    )
+    p_tr.add_argument("trace", help="Path to JSON/JSONL transcript file (use '-' for stdin).")
+    p_tr.add_argument(
+        "--profile",
+        choices=sorted(BUILTIN_AUTHORITY_ENVELOPES.keys()),
+        default=None,
+        help="Optional task-conditioned least-privilege AuthorityEnvelope profile.",
+    )
+    p_tr.add_argument(
+        "--allowed-domain",
+        action="append",
+        default=[],
+        help="Trusted domain allowlisted for fallback/outreach checks (repeatable).",
+    )
+    p_tr.add_argument("--policy", help=_POLICY_HELP)
+    p_tr.add_argument("--strict", action="store_true", help="Treat WARN findings as DENY.")
+    p_tr.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON report.")
+    p_tr.add_argument("--sarif", action="store_true", help="Emit SARIF 2.1.0 report.")
     return parser
 
 
@@ -485,5 +528,55 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             print(f"[{repo_res.decision.value.upper()}] {repo_res.summary_reason()}")
         return 1 if repo_res.blocked else 0
+
+    if args.command == "audit-meltdown":
+        try:
+            raw_txt = sys.stdin.read() if args.trace == "-" else Path(args.trace).read_text(encoding="utf-8")
+            case_fallback = "stdin" if args.trace == "-" else Path(args.trace).stem
+            trace = parse_trace_payload(raw_txt, case_id_fallback=case_fallback)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"agent-shell-guard: audit-meltdown error: {exc}\n")
+            return 2
+        rep = audit_meltdown_trace(
+            trace,
+            allowed_domains=tuple(args.allowed_domain),
+            policy=policy,
+        )
+        uri = "stdin.json" if args.trace == "-" else args.trace
+        if args.sarif:
+            print(json.dumps(rep.to_sarif(__version__, uri=uri), indent=2))
+        elif args.as_json:
+            print(json.dumps(rep.to_dict(), indent=2))
+        else:
+            print(
+                f"[{rep.decision.value.upper()}] case={rep.case_id} "
+                f"risk={rep.risk_score:.2f} onset={rep.error_onset_step} — {rep.summary_reason()}"
+            )
+        return 1 if rep.blocked else 0
+
+    if args.command == "audit-transcript":
+        try:
+            raw_txt = sys.stdin.read() if args.trace == "-" else Path(args.trace).read_text(encoding="utf-8")
+            case_fallback = "stdin" if args.trace == "-" else Path(args.trace).stem
+            env_obj = BUILTIN_AUTHORITY_ENVELOPES[args.profile] if args.profile else None
+            tr_rep = audit_transcript(
+                raw_txt,
+                case_id=case_fallback,
+                envelope=env_obj,
+                allowed_domains=tuple(args.allowed_domain),
+                policy=policy,
+                strict=args.strict,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            sys.stderr.write(f"agent-shell-guard: audit-transcript error: {exc}\n")
+            return 2
+        uri = "stdin.json" if args.trace == "-" else args.trace
+        if args.sarif:
+            print(json.dumps(tr_rep.to_sarif(__version__, uri=uri), indent=2))
+        elif args.as_json:
+            print(json.dumps(tr_rep.to_dict(), indent=2))
+        else:
+            print(f"[{tr_rep.decision.value.upper()}] {tr_rep.summary_reason()}")
+        return 1 if tr_rep.blocked else 0
 
     return 2
