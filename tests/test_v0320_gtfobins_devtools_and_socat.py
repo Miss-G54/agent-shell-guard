@@ -10,7 +10,7 @@ from agent_shell_guard import Decision, __version__, evaluate_command
 
 
 def test_v0320_version() -> None:
-    assert __version__ == "0.43.0"
+    assert __version__ == "0.43.1"
 
 
 @pytest.mark.parametrize(

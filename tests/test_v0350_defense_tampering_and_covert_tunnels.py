@@ -14,7 +14,7 @@ _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "agent_shell_guard"
 
 
 def test_v0350_version_70_rules_and_modularity(capsys: pytest.CaptureFixture[str]) -> None:
-    assert asg.__version__ == "0.43.0"
+    assert asg.__version__ == "0.43.1"
     ids = [r.rule_id for r in BUILTIN_RULES]
     assert len(ids) == 88
     assert len(set(ids)) == 88

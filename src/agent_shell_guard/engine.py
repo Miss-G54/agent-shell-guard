@@ -30,6 +30,7 @@ from agent_shell_guard.rules_agent_identity import check_agent_identity_rules
 from agent_shell_guard.rules_inline_eval import inspect_inline_code
 from agent_shell_guard.rules_lolbin_wipe import check_bypass_and_lolbin_rules
 from agent_shell_guard.rules_python_ast import inspect_python_source
+from agent_shell_guard.rules_redteam_evasion import check_redteam_evasion_rules, normalize_bare_cr
 from agent_shell_guard.rules_sandbox_escape import check_sandbox_escape_rules
 from agent_shell_guard.rules_token_scope import check_token_scope_rules
 from agent_shell_guard.script_inspector import (
@@ -124,9 +125,15 @@ def _collect_raw_findings(
         raw_findings.extend(check_skill_install_command(segs))
         raw_findings.extend(check_skill_stealer_command(target_cmd, segs))
         raw_findings.extend(check_process_signal_rules(target_cmd, segs))
+        raw_findings.extend(check_redteam_evasion_rules(target_cmd, segs))
         return segs, inl
 
     segments, inline_files = _run_detectors(cmd)
+    cr_norm = normalize_bare_cr(cmd)
+    if cr_norm != cmd:
+        cr_segs, cr_inl = _run_detectors(cr_norm)
+        segments = segments or cr_segs
+        inline_files = {**inline_files, **cr_inl}
     if cleaned_cmd and cleaned_cmd != cmd:
         clean_segs, clean_inl = _run_detectors(cleaned_cmd)
         segments = segments or clean_segs

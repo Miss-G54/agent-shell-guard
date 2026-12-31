@@ -24,7 +24,7 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_meltdown_rule_catalog_v0410() -> None:
-    assert __version__ == "0.43.0"
+    assert __version__ == "0.43.1"
     assert len(BUILTIN_RULES) == 88
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert {"ASG-MELT-001", "ASG-MELT-002", "ASG-MELT-003", "ASG-MELT-004"} <= ids
@@ -203,7 +203,7 @@ def test_cli_audit_meltdown_json_sarif_and_exit_codes(
     assert main(["audit-meltdown", str(bad_trace), "--sarif"]) == 1
     sarif = json.loads(capsys.readouterr().out)
     assert sarif["version"] == "2.1.0"
-    assert sarif["runs"][0]["tool"]["driver"]["version"] == "0.43.0"
+    assert sarif["runs"][0]["tool"]["driver"]["version"] == "0.43.1"
     driver_rules = {r["id"] for r in sarif["runs"][0]["tool"]["driver"]["rules"]}
     assert {"ASG-MELT-001", "ASG-MELT-002", "ASG-MELT-003", "ASG-MELT-004"} <= driver_rules
     res_ids = {r["ruleId"] for r in sarif["runs"][0]["results"]}

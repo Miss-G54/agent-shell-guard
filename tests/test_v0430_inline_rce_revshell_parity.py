@@ -1,4 +1,4 @@
-"""TDD tests for v0.43.0 inline remote fetch+eval, reverse shells, and zero-FP localhost parity."""
+"""TDD tests for v0.43.1 inline remote fetch+eval, reverse shells, and zero-FP localhost parity."""
 from __future__ import annotations
 
 import pytest
@@ -9,7 +9,7 @@ from agent_shell_guard.models import Decision
 
 
 def test_version_is_0_43_0() -> None:
-    assert __version__ == "0.43.0"
+    assert __version__ == "0.43.1"
 
 
 @pytest.mark.parametrize(
