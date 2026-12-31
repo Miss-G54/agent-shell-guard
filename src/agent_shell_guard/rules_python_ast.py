@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 
 from agent_shell_guard.ephemeral_code_audit import check_python_ephemeral_exfil
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
+from agent_shell_guard.net_download_helpers import is_localhost_url
 from agent_shell_guard.python_ast_helpers import (
     _fold_int,
     call_arg,
@@ -66,6 +67,19 @@ _OS_EXEC_LIST_FUNCS = frozenset(
 _OS_EXEC_VAR_FUNCS = frozenset({"os.execl", "os.execle", "os.execlp", "os.execlpe"})
 _OS_SPAWN_LIST_FUNCS = frozenset({"os.spawnv", "os.spawnve", "os.spawnvp", "os.spawnvpe"})
 _OS_SPAWN_VAR_FUNCS = frozenset({"os.spawnl", "os.spawnle", "os.spawnlp", "os.spawnlpe"})
+_PY_REMOTE_FETCH_FUNCS = frozenset({
+    "urllib.request.urlopen",
+    "urllib.request.urlretrieve",
+    "requests.get",
+    "requests.post",
+    "requests.request",
+    "httpx.get",
+    "httpx.post",
+    "httpx.request",
+})
+_PY_SOCKET_CONNECT_FUNCS = frozenset({"socket.create_connection"})
+_PY_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "[::1]", "0.0.0.0"})
+_SH_BIN_RE = re.compile(r"(?:/bin/)?(?:ba|z|da|k|a)?sh\b|cmd\.exe|powershell", re.IGNORECASE)
 _GUARD_PATH_FUNCS: dict[str, tuple[tuple[int, tuple[str, ...]], ...]] = {
     "os.remove": ((0, ("path",)),),
     "os.unlink": ((0, ("path",)),),
@@ -286,18 +300,52 @@ def inspect_python_source(
             break
 
     findings: list[Finding] = []
+    has_ext_fetch = False
+    has_ext_socket = False
+    has_exec_eval = False
+    has_revshell_sink = False
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
             continue
         fq = resolve_fq_name(node.func, mod_aliases, fn_aliases, str_vars)
 
-        if fq in ("exec", "eval", "builtins.exec", "builtins.eval") and node.args and depth < _MAX_AST_DEPTH:
-            decoded = decode_encoded_payload(node.args[0], mod_aliases, fn_aliases, str_vars)
-            if decoded:
-                findings.extend(
-                    inspect_python_source(decoded, raw_segment, policy, is_protected_path, depth=depth + 1)
-                )
+        if fq in ("exec", "eval", "builtins.exec", "builtins.eval", "compile", "builtins.compile"):
+            has_exec_eval = True
+            is_exec_eval = fq in ("exec", "eval", "builtins.exec", "builtins.eval")
+            if is_exec_eval and node.args and depth < _MAX_AST_DEPTH:
+                decoded = decode_encoded_payload(node.args[0], mod_aliases, fn_aliases, str_vars)
+                if decoded:
+                    findings.extend(
+                        inspect_python_source(
+                            decoded, raw_segment, policy, is_protected_path, depth=depth + 1
+                        )
+                    )
             continue
+
+        if fq in _PY_REMOTE_FETCH_FUNCS:
+            url_arg = call_arg(node, 0, ("url",))
+            url_val = const_str(url_arg, str_vars) if url_arg is not None else None
+            if url_val is None or not is_localhost_url(url_val):
+                has_ext_fetch = True
+
+        if fq in _PY_SOCKET_CONNECT_FUNCS or (
+            isinstance(node.func, ast.Attribute) and node.func.attr == "connect" and node.args
+        ):
+            target_node = node.args[0]
+            host_str: str | None = None
+            if isinstance(target_node, (ast.Tuple, ast.List)) and target_node.elts:
+                host_str = const_str(target_node.elts[0], str_vars)
+            else:
+                host_str = const_str(target_node, str_vars)
+            if host_str is None or host_str.strip().lower() not in _PY_LOCAL_HOSTS:
+                has_ext_socket = True
+
+        if fq in ("os.dup2", "posix.dup2", "pty.spawn"):
+            has_revshell_sink = True
+        elif fq in _SHELL_EXEC_FUNCS:
+            cmd_probe = _extract_exec_cmd(fq, node, mod_aliases, fn_aliases, str_vars)
+            if cmd_probe and _SH_BIN_RE.search(cmd_probe):
+                has_revshell_sink = True
 
         if fq in ("shutil.rmtree", "os.removedirs"):
             arg_node = call_arg(node, 0, ("path", "name"))
@@ -356,6 +404,18 @@ def inspect_python_source(
                     raw_segment, "Update agent hook settings manually outside the autonomous session.",
                 ))
                 break
+    if has_ext_fetch and has_exec_eval:
+        findings.append(Finding(
+            "ASG-NET-001", Severity.HIGH, "network",
+            "Inline Python executes code fetched from an external URL (`urlopen`/`requests` -> `exec`).",
+            raw_segment, "Download to a file, verify checksum, and inspect before executing.",
+        ))
+    if has_ext_socket and has_revshell_sink:
+        findings.append(Finding(
+            "ASG-EXEC-001", Severity.CRITICAL, "execution",
+            "Inline Python combines remote TCP socket with stdio redirection or shell spawn.",
+            raw_segment, "Do not spawn interactive shells bound to network sockets.",
+        ))
     findings.extend(
         check_python_ephemeral_exfil(tree, mod_aliases, fn_aliases, str_vars, path_vars, raw_segment)
     )

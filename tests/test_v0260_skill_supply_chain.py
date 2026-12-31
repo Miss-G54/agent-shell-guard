@@ -12,7 +12,7 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_v0260_version_and_rules_registered(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.42.0"
+    assert __version__ == "0.43.0"
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert {"ASG-SKILL-005", "ASG-SKILL-006"} <= ids
     assert len(BUILTIN_RULES) == 88

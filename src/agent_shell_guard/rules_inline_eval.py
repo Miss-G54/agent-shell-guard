@@ -14,6 +14,7 @@ from agent_shell_guard.inline_eval_helpers import (
     runtime_family,
 )
 from agent_shell_guard.models import Finding, GuardPolicy, Severity
+from agent_shell_guard.net_download_helpers import is_localhost_url
 from agent_shell_guard.rules_python_ast import (
     DANGEROUS_RM_TARGETS,
     ROOT_PERM_TARGETS,
@@ -123,6 +124,20 @@ _RUBY_WRITE_2_RE = re.compile(
 )
 _RUBY_NET_RE = re.compile(r"(?:\bTCPSocket\.(?:open|new)\b|\bSocket\.new\b)")
 _RUBY_REV_RE = re.compile(r"(?:/bin/(?:ba)?sh|\bIO\.popen\b|\.reopen\s*\(|\bexec\s*\(?[^\n]*(?:sh|gets))")
+_EXT_URL_RE = re.compile(r"https?://[^\s'\"`)]+", re.IGNORECASE)
+_INLINE_FETCH_RE = {
+    "js": re.compile(r"(?:\b(?:fetch|got)\s*\(|\bhttps?\.(?:get|request)\s*\(|\baxios\.\w+\s*\()"),
+    "ruby": re.compile(r"(?:\bURI\.open\b|\bNet::HTTP\.(?:get|start)\b|\bopen-uri\b)"),
+    "perl": re.compile(r"(?:LWP::(?:Simple|UserAgent)|HTTP::Tiny|\bget\s*\(\s*['\"]https?://)"),
+}
+_INLINE_EVAL_RE = re.compile(
+    r"(?:\beval\b|\bnew\s+Function\b|\bvm\.runIn\w*\b|\b(?:instance|class|module)_eval\b|\bKernel\.eval\b)"
+)
+
+
+def _has_external_url(code: str) -> bool:
+    urls = _EXT_URL_RE.findall(code)
+    return any(not is_localhost_url(u) for u in urls)
 
 
 def _exec_finding(
@@ -288,6 +303,13 @@ def inspect_inline_code(
         sub_snips = _collect_regex_subprocs(_RUBY_SUBPROC_RE, folded)
         targets = _collect_write_targets(_RUBY_WRITE_1_RE, _RUBY_WRITE_2_RE, folded)
         _check_targets_and_subprocs(exe, targets, sub_snips, raw_segment, policy, is_guard_path, findings)
+
+    if _INLINE_FETCH_RE[fam].search(folded) and _INLINE_EVAL_RE.search(folded) and _has_external_url(folded):
+        findings.append(Finding(
+            "ASG-NET-001", Severity.HIGH, "network",
+            f"Inline `{exe}` fetches remote content and passes it to dynamic code evaluation.",
+            raw_segment, "Download to a file, verify checksum, and inspect before executing.",
+        ))
 
     findings.extend(check_inline_ephemeral_exfil(exe, fam, folded, raw_segment))
 
