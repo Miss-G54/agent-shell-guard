@@ -17,7 +17,7 @@ _SRC_DIR = Path(__file__).resolve().parent.parent / "src" / "agent_shell_guard"
 
 
 def test_v0290_version_and_full_catalog_registered(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.44.0"
+    assert __version__ == "0.44.1"
     ids = [r.rule_id for r in BUILTIN_RULES]
     assert len(ids) == 89
     assert len(set(ids)) == 89, "Duplicate rule_id in BUILTIN_RULES"

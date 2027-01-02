@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import posixpath
 
+from agent_shell_guard.defense_cli_acl_helpers import check_defense_cli_and_secret_chmod
 from agent_shell_guard.models import Finding, Severity
 from agent_shell_guard.tokenizer import ParsedSegment
 
@@ -143,7 +144,9 @@ def check_defense_tampering(seg: ParsedSegment) -> list[Finding]:
         unit = pos[0][:-8] if pos[0].endswith(".service") else pos[0]
         if unit in _SECURITY_DAEMONS:
             return [_defense_finding(f"Security/audit daemon tampering via `service {unit} {pos[1]}`.", raw)]
-    return []
+        return []
+
+    return check_defense_cli_and_secret_chmod(exe, args, pos, raw)
 
 
 def _check_ssh_reverse_tunnel(args: tuple[str, ...], raw: str) -> list[Finding]:

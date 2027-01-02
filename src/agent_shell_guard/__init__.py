@@ -76,7 +76,7 @@ from agent_shell_guard.strict_allowlist import (
 from agent_shell_guard.unicode_guard import inspect_and_normalize_command
 from agent_shell_guard.verdict_axioms import derive_meltdown_axioms, derive_transcript_axioms
 
-__version__ = "0.44.0"
+__version__ = "0.44.1"
 __all__ = [
     "AUTHORITY_DIMENSIONS",
     "BUILTIN_AUTHORITY_ENVELOPES",
