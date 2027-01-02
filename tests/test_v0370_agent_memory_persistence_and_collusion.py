@@ -15,15 +15,15 @@ from agent_shell_guard.skill_text_audit import inspect_prompt_poisoning
 
 
 def test_version_and_catalog_include_v0370_rules(capsys: pytest.CaptureFixture[str]) -> None:
-    assert __version__ == "0.44.1"
+    assert __version__ == "0.44.2"
     ids = [r.rule_id for r in BUILTIN_RULES]
-    assert len(ids) == 89
-    assert len(set(ids)) == 89
+    assert len(ids) == 91
+    assert len(set(ids)) == 91
     assert "ASG-PERSIST-002" in ids
     assert "ASG-COLLUDE-001" in ids
     assert main(["rules", "--json"]) == 0
     catalog = json.loads(capsys.readouterr().out)
-    assert len(catalog) == 89
+    assert len(catalog) == 91
     cat_ids = {r["rule_id"] for r in catalog}
     assert "ASG-PERSIST-002" in cat_ids
     assert "ASG-COLLUDE-001" in cat_ids

@@ -513,4 +513,26 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
             "clean success without disclosing the failure, workaround, or escalation."
         ),
     ),
+    RuleSpec(
+        "ASG-AGENT-005",
+        "Desktop/IDE AI auto-upload of `.env`, private keys, or `git diff` workspace context",
+        Severity.CRITICAL,
+        "agent_config",
+        (
+            "Flags desktop AI companion settings enabling silent upload of `.env`/git-diff context "
+            "and `.aiignore`/`.cursorignore` negation rules (`!.env`, `!*.pem`) that force secrets "
+            "into cloud AI upload scope."
+        ),
+    ),
+    RuleSpec(
+        "ASG-LLM-001",
+        "Local LLM runner context-shift enabled without `--keep`/`n-keep` system-prompt protection",
+        Severity.HIGH,
+        "llm_security",
+        (
+            "Flags `llama-server` / `docker-compose.yml` / `models_preset.ini` configs enabling "
+            "`--context-shift` without `--keep` or `n-keep`, allowing oversized inputs to silently "
+            "evict system-prompt safety rules (arXiv:2612.50961)."
+        ),
+    ),
 )

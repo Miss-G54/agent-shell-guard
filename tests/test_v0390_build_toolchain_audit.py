@@ -18,8 +18,8 @@ from agent_shell_guard.rules import BUILTIN_RULES
 
 
 def test_version_and_catalog_v0390() -> None:
-    assert __version__ == "0.44.1"
-    assert len(BUILTIN_RULES) == 89
+    assert __version__ == "0.44.2"
+    assert len(BUILTIN_RULES) == 91
     ids = {r.rule_id for r in BUILTIN_RULES}
     assert "ASG-BUILD-001" in ids
     assert "ASG-BUILD-002" in ids

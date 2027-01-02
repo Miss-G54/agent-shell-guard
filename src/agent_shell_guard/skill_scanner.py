@@ -11,6 +11,11 @@ from agent_shell_guard.cicd_supply_audit import (
     audit_package_json_supply_chain,
     audit_pkg_config_file,
 )
+from agent_shell_guard.desktop_ai_exfil_audit import (
+    AI_IGNORE_FILENAMES,
+    audit_ai_ignore_file,
+    audit_llm_runner_context_shift,
+)
 from agent_shell_guard.docker_compose_audit import audit_docker_compose_yaml, is_compose_filename
 from agent_shell_guard.ide_repo_audit import (
     audit_gitattributes_file,
@@ -51,7 +56,7 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 )
 _SCANNABLE_EXTS: frozenset[str] = frozenset(
     {
-        ".md", ".markdown", ".mdc", ".json", ".code-workspace", ".yaml", ".yml", ".py",
+        ".md", ".markdown", ".mdc", ".json", ".code-workspace", ".yaml", ".yml", ".ini", ".py",
         ".sh", ".bash", ".zsh", ".ps1", ".txt",
         ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".rb", ".pl",
     }
@@ -69,6 +74,7 @@ _SPECIAL_SCANNABLE_NAMES: frozenset[str] = (
     | _SPECIAL_MAKE_NAMES
     | _SPECIAL_PKG_CONFIG_NAMES
     | _SPECIAL_GIT_CONFIG_NAMES
+    | AI_IGNORE_FILENAMES
 )
 _EXT_TO_INLINE_BIN: dict[str, str] = {
     ".js": "node", ".mjs": "node", ".cjs": "node",
@@ -283,7 +289,16 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
             findings.extend(audit_gitconfig_file(text, rel_label))
         return findings
 
+    if name_l in AI_IGNORE_FILENAMES:
+        findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
+        findings.extend(audit_ai_ignore_file(text, rel_label))
+        return findings
+
     ext = fp.suffix.lower()
+    if ext == ".ini":
+        findings = list(scan_unicode_anomalies(text, rule_id="ASG-SKILL-001", context_label=rel_label))
+        findings.extend(audit_llm_runner_context_shift(text, rel_label))
+        return findings
     if ext in {".json", ".code-workspace"}:
         return _scan_json_manifest(text, rel_label, fp, pol)
 
@@ -291,6 +306,7 @@ def _scan_single_file(fp: Path, rel_label: str, pol: GuardPolicy) -> list[Findin
         findings = _scan_markdown_or_text(text, rel_label, pol, fp.parent)
         if is_compose_filename(fp.name):
             findings.extend(f for _, f in audit_docker_compose_yaml(text, rel_label))
+            findings.extend(audit_llm_runner_context_shift(text, rel_label))
         findings.extend(audit_cicd_yaml(text, rel_label, include_expr_injection=False))
         for line_no, run_cmd in extract_yaml_run_commands(text):
             ctx = f"{rel_label}:L{line_no}"
