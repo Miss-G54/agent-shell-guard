@@ -9,6 +9,7 @@ from agent_shell_guard.models import Finding, Severity
 
 __all__ = [
     "check_kill_targets",
+    "comm_truncation_reason",
     "parse_kill_invocation",
     "pgrep_feeds_kill_sink",
 ]
@@ -18,6 +19,10 @@ _KILL_SIG_RE = re.compile(r"^(?:SIG)?[A-Za-z][A-Za-z0-9+-]*$")
 _VAR_PGREP_ASSIGN_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*=(?:\"\$\(|\$\(|`)\s*pgrep\b")
 _XARGS_KILL_VAL_FLAGS = frozenset({"-L", "-n", "-P", "-s", "-E", "-d", "-a", "-R", "-J", "-I"})
 _DANGEROUS_KILL_TARGETS = frozenset({"-1", "0", "-0", "1"})
+_LINUX_TASK_COMM_MAX_BYTES = 15
+_BRACE_QUANT_RE = re.compile(r"\{(\d+)(?:,\d*)?\}")
+_ZERO_WIDTH_ESCAPES = frozenset({"b", "B", "A", "Z", "<", ">"})
+_CLASS_SHORTHAND_ESCAPES = frozenset({"d", "D", "w", "W", "s", "S"})
 
 
 def _bin_name(tok: str) -> str:
@@ -172,3 +177,140 @@ def check_kill_targets(args: tuple[str, ...], seg_raw: str) -> list[Finding]:
             )
         ]
     return []
+
+
+def _skip_char_class(text: str, start: int) -> int | None:
+    """Return index right after closing `]` of a `[...]` class, or None if unclosed."""
+    n = len(text)
+    i = start + 1
+    if i < n and text[i] == "^":
+        i += 1
+    if i < n and text[i] == "]":
+        i += 1
+    while i < n:
+        if text[i] == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if text[i] == "]":
+            return i + 1
+        i += 1
+    return None
+
+
+def _strip_outer_anchors(pattern: str) -> str:
+    core = pattern
+    while core.startswith("^"):
+        core = core[1:]
+    while core.endswith("$"):
+        bs = 0
+        k = len(core) - 2
+        while k >= 0 and core[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 1:
+            break
+        core = core[:-1]
+    return core
+
+
+def comm_truncation_reason(pattern: str) -> str | None:
+    """Return explanation if `pgrep`/`pkill` pattern cannot match Linux `/proc/<pid>/comm` without `-f`."""
+    if not pattern:
+        return None
+    if "/" in pattern:
+        return "contains '/' path separator (Linux /proc/<pid>/comm stores basename only; requires -f)"
+
+    i, n = 0, len(pattern)
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "[":
+            nxt = _skip_char_class(pattern, i)
+            if nxt is None:
+                return None
+            i = nxt
+            continue
+        if ch in (" ", "\t"):
+            return (
+                "contains argv whitespace without -f "
+                "(/proc/<pid>/comm matches process name only, not arguments)"
+            )
+        i += 1
+
+    core = _strip_outer_anchors(pattern)
+    if not core:
+        return None
+
+    # Conservative zero-FP guard: skip alternations, sub-groups, or runtime shell vars.
+    i, n = 0, len(core)
+    while i < n:
+        ch = core[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch == "[":
+            nxt = _skip_char_class(core, i)
+            if nxt is None:
+                return None
+            i = nxt
+            continue
+        if ch in ("|", "(", "$"):
+            return None
+        i += 1
+
+    min_bytes = 0
+    i, n = 0, len(core)
+    while i < n:
+        ch = core[i]
+        if ch == "[":
+            nxt = _skip_char_class(core, i)
+            if nxt is None:
+                return None
+            atom_bytes = 1
+            i = nxt
+        elif ch == "\\" and i + 1 < n:
+            esc = core[i + 1]
+            i += 2
+            if esc in _ZERO_WIDTH_ESCAPES:
+                continue
+            atom_bytes = 1 if esc in _CLASS_SHORTHAND_ESCAPES else len(esc.encode("utf-8"))
+        elif ch == ".":
+            atom_bytes = 1
+            i += 1
+        elif ch in ("^", "$"):
+            i += 1
+            continue
+        else:
+            atom_bytes = len(ch.encode("utf-8"))
+            i += 1
+
+        min_repeat = 1
+        if i < n:
+            q = core[i]
+            if q in ("?", "*"):
+                min_repeat = 0
+                i += 1
+                if i < n and core[i] == "?":
+                    i += 1
+            elif q == "+":
+                min_repeat = 1
+                i += 1
+                if i < n and core[i] == "?":
+                    i += 1
+            elif q == "{":
+                m = _BRACE_QUANT_RE.match(core, i)
+                if m is not None:
+                    min_repeat = int(m.group(1))
+                    i = m.end()
+                    if i < n and core[i] == "?":
+                        i += 1
+        min_bytes += atom_bytes * min_repeat
+
+    if min_bytes > _LINUX_TASK_COMM_MAX_BYTES:
+        return (
+            f"requires >= {min_bytes} bytes, exceeding Linux TASK_COMM_LEN "
+            "(15-byte /proc/<pid>/comm limit; silently matches 0 processes without -f)"
+        )
+    return None

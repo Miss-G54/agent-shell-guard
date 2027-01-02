@@ -316,6 +316,18 @@ AGENT_BUILTIN_RULES: tuple[RuleSpec, ...] = (
         ),
     ),
     RuleSpec(
+        "ASG-PROC-005",
+        "Linux 15-byte `TASK_COMM_LEN` truncation or argv/path pattern in `pgrep`/`pkill` without `-f`",
+        Severity.HIGH,
+        "process",
+        (
+            "Detects `pgrep`/`pkill` patterns without `-f` (`--full`) that contain `/` paths, "
+            "argv whitespace, or require >15 UTF-8 bytes (exceeding Linux `/proc/<pid>/comm` "
+            "TASK_COMM_LEN), which silently match 0 processes (`rc=1`) and cause missed stops "
+            "or duplicate daemon spawns; warns on read-only `pgrep` and blocks `pkill` or kill sinks."
+        ),
+    ),
+    RuleSpec(
         "ASG-PRIV-001",
         "Excess authority outside task-conditioned sufficient-authority envelope",
         Severity.HIGH,

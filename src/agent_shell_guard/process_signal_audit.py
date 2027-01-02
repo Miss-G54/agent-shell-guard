@@ -16,7 +16,11 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from agent_shell_guard.models import Finding, Severity
-from agent_shell_guard.process_kill_helpers import check_kill_targets, pgrep_feeds_kill_sink
+from agent_shell_guard.process_kill_helpers import (
+    check_kill_targets,
+    comm_truncation_reason,
+    pgrep_feeds_kill_sink,
+)
 
 __all__ = ["check_process_signal_rules"]
 
@@ -189,6 +193,24 @@ def _check_pgrep_pkill(
             else "Use `pgrep -A -f` (procps-ng >= 4.0.1), `[x]yz`, or track the child PID / `flock -n`."
         )
         findings.append(Finding("ASG-PROC-001", sev, "process", msg, seg_raw[:120], rem))
+
+    if not has_full:
+        comm_reason = comm_truncation_reason(pattern)
+        if comm_reason is not None:
+            is_kill = exe == "pkill"
+            feeds_kill = (not is_kill) and pgrep_feeds_kill_sink(seg_index, seg, segments, command)
+            sev = Severity.HIGH if (is_kill or feeds_kill) else Severity.WARN
+            findings.append(
+                Finding(
+                    "ASG-PROC-005",
+                    sev,
+                    "process",
+                    f"`{exe}` pattern `{pattern}` without `-f` {comm_reason}.",
+                    seg_raw[:120],
+                    "Pass `-f` (`--full`) with `-A` or `[x]yz` to match full command line, "
+                    "or match the 15-byte `/proc/<pid>/comm` prefix.",
+                )
+            )
 
     if exe == "pkill" and not (flags & _PGREP_SCOPE_FLAGS):
         target = _normalize_target_name(pattern, full_match=has_full)
